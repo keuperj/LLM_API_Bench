@@ -17,6 +17,36 @@ CASES = {
 }
 
 
+CONTEXT_SIZES = {'Short': 0, 'Medium': 16000, 'Long': 64000}
+
+
+def workload_prompts(case, size):
+    original = CASES[case]
+    if size == 'Short':
+        return original
+    if case == 'Chat':
+        raise ValueError('Chat only supports Short context')
+    target = CONTEXT_SIZES[size]
+    lines, chars, i = [], 0, 0
+    while chars < target:
+        i += 1
+        if case == 'Text Comprehension':
+            depot = ('north', 'south', 'west')[i % 3]
+            line = f'Dispatch {i:04d}: {depot} depot shipped {32+i%41} crates; {i%7} returned damaged. Credit: $5 per undamaged crate.'
+        else:
+            a = (i * 37) % 500
+            line = f'Batch {i:04d}: intervals=[({a+6}, {a+12}), ({a}, {a+6}), ({a+3}, {a+4}), ({a+20}, {a+24})]'
+        lines.append(line)
+        chars += len(line) + 1
+    picks = ', '.join(f'{n:04d}' for n in (1, (i+1)//2, i))
+    if case == 'Text Comprehension':
+        task = f'Using only dispatches {picks}, summarize each shipment and calculate its credit. Cite the dispatch IDs and figures.'
+    else:
+        task = original[0] + f' Use batches {picks} from the fixture below as three additional test cases with expected outputs.'
+    first = '\n'.join(lines) + '\n\n' + task
+    return [first, *original[1:]]
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None  # Never forward a bearer credential to a redirect target.
@@ -103,14 +133,15 @@ def failure(exc):
     return 'Connection or stream format error'
 
 
-def measure(model, case, repeats, report=None):
+def measure(model, case, repeats, report=None, size='Short'):
+    prompts = workload_prompts(case, size)
     latencies, errors = [], []
     known_time = token_count = attempts = 0
     start = time.perf_counter()
     logging_time = 0
     for rep in range(1, repeats + 1):
         messages = []
-        for stage, prompt in enumerate(CASES[case]):
+        for stage, prompt in enumerate(prompts):
             messages.append(dict(role='user', content=prompt))
             attempts += 1
             label = f'Repetition {rep}/{repeats}'
@@ -137,7 +168,7 @@ def measure(model, case, repeats, report=None):
             if level == 'ERROR':
                 break
     wall = time.perf_counter() - start - logging_time
-    return dict(case=case, attempts=attempts, ok=len(latencies), errors=errors,
+    return dict(case=case, contextSize=size, initialChars=len(prompts[0]), attempts=attempts, ok=len(latencies), errors=errors,
                 ttft=1000 * sum(latencies) / len(latencies) if latencies else None,
                 tps=token_count / known_time if known_time else None,
                 rpm=60 * len(latencies) / wall)

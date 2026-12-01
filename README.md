@@ -14,7 +14,15 @@ Chat exercises conversational planning; comprehension requires reasoning over a 
 
 Direct OpenAI `gpt-5-mini` requests use minimal reasoning effort so the 512-token completion budget is less likely to be spent before visible text arrives. TTFT still measures the first visible text, not reasoning or metadata. The Log distinguishes a token limit reached without text from a stream that ended prematurely.
 
-### Workload examples
+### Input context sizes
+
+In **Run setup → Input context sizes**, select one or more sizes for Text Comprehension, Coding and Multi-Agent Coding. **Short** is selected by default and uses the original prompts. **Medium** adds about 16,000 characters of deterministic input and **Long** adds about 64,000. These are character targets, not exact token counts or a change to the model’s configured context window. Larger inputs may exceed a provider’s limit or incur additional charges. The output cap is unchanged.
+
+For comprehension, the model retrieves and reconciles three named dispatches from the beginning, middle and end of a shipment ledger. The coding tasks reference three specific batches in a larger interval fixture. In multi-agent runs the fixture is supplied to the planner and remains in the conversation for the implementer and reviewer. Every model receives identical initial input for a given workload and size; later agent outputs naturally vary.
+
+Chat stays Short regardless of the size selection. All four workloads at all three sizes produce **10 workload results and up to 16 API calls per model per repetition** (repetitions are aggregated into each workload result). Comparisons and history keep each workload/size combination separate; records made before this feature count as Short.
+
+### Workload examples (Short)
 
 The inputs below are the user messages sent by [the benchmark runner](bench.py). The outputs are illustrative replies, not captured responses or answers a model must match.
 
@@ -79,6 +87,10 @@ These screenshots show the running interface with **synthetic data**, not perfor
 ![Historical throughput line chart for one demo model across four workloads](docs/screenshots/history.png)
 
 ### Reading results
+
+Select **PDF Report** at the top right of **Results & history**, then choose **Save as PDF** in the browser print dialog. The branded report includes the summary and three workload comparison plots for the selected run filter, followed by all three history metrics for every measured model/endpoint across all saved runs. It is generated locally from the current snapshot without contacting a provider. The report includes endpoint URLs, so review it before sharing.
+
+**Model summary** appears first. Its vertical bars show the mean TTFT, output tokens/s and requests/min for each model and endpoint across the selected runs. Each available workload/context measurement has equal weight; a dash means no data, and `n` is the number of contributing measurements. Each metric uses its own zero-based scale. If models ran different workloads or context sizes, their summary means reflect that mix; use the detailed charts below for like-for-like comparisons.
 
 In **Results & history**, three grouped bar charts compare all four workloads for each saved model name and endpoint. **All benchmark times** gives each available run-level measurement equal weight. Labels show mean, sample standard deviation (n−1, for two or more measurements), and count. Single-run mode shows the individual values. Missing metrics are excluded, not counted as zero; zero RPM from an entirely failed workload is an observed value. Partial runs contribute the measurements they recorded.
 

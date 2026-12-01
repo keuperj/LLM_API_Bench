@@ -7,6 +7,20 @@ const descriptions = ['A conversational planning request','Read a dispatch and r
 let state, editing, timer, selected = new Set(), workloads = new Set(), runFilter = '', submitting = false;
 let logRequest = 0;
 let trackedRun = null;
+const sizes = new Set(['Short']);
+const sizeOrder = ['Short','Medium','Long'];
+function estimatedCalls(cases, count){
+  return [...cases].reduce((n,c)=>n+(c==='Chat'?1:count*(c==='Multi-Agent Coding'?3:1)),0);
+}
+// Only qualify series labels when multiple context sizes need distinguishing.
+function chartSeries(rows, cases){
+  if(!rows.some(r=>r.contextSize && r.contextSize!=='Short'))return {rows,cases};
+  const series=[];
+  for(const c of cases)for(const size of sizeOrder){
+    if(rows.some(r=>r.case===c && (r.contextSize||'Short')===size))series.push(`${c} · ${size}`);
+  }
+  return {cases:series,rows:rows.map(r=>({...r,case:`${r.case} · ${r.contextSize||'Short'}`}))};
+}
 async function api(path, body) {
   const res = await fetch('/api/'+path, body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
   const data = await res.json();
@@ -50,9 +64,11 @@ async function loadLog(){
 $('logRun').onchange=()=>{$('logOutput').textContent='Loading…';loadLog();};
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 function updateCost(){
-  const n = selected.size * [...workloads].reduce((a,c)=>a+(c==='Multi-Agent Coding'?3:1),0) * Number($('repeats').value);
+  const needsSize=[...workloads].some(c=>c!=='Chat');
+  $('contextSizes').disabled=!needsSize;
+  const n = selected.size * estimatedCalls(workloads,sizes.size) * Number($('repeats').value);
   $('cost').textContent = `Up to ${n} API call${n===1?'':'s'} · Provider charges may apply.`;
-  $('run').disabled = submitting || !n || !$('repeats').validity.valid || state.runs.some(r=>r.status==='Running');
+  $('run').disabled = submitting || !n || (needsSize && !sizes.size) || !$('repeats').validity.valid || state.runs.some(r=>r.status==='Running');
 }
 function updateSetupProgress(){
   const run=state.runs.find(r=>r.status==='Running') || state.runs.find(r=>r.id===trackedRun);
@@ -92,6 +108,8 @@ async function refresh(){
 }
 function plot(){
   const rows=state.results.filter(r=>!runFilter || r.run===+runFilter);
+  $('modelSummary').innerHTML=modelSummary(rows);
+  $('pdfReport').disabled=!state.results.length;
   const run=state.runs.find(r=>r.id===+runFilter)||state.runs.find(r=>r.status==='Running');
   $('progress').textContent=run?`Run #${run.id} · ${run.status} · ${state.results.filter(r=>r.run===run.id).length}/${run.total} workload results · ${run.repeats} repetition(s)`:'';
   $('plot').innerHTML=rows.length?comparisonCharts(rows,state.cases):'<div class="empty">No measurements for this selection yet.</div>';
@@ -102,7 +120,7 @@ function plot(){
     grouped.get(row.run).push(row);
   }
   const runs=state.runs.filter(r=>!runFilter || r.id===+runFilter);
-  $('table').innerHTML=runs.length?'<table><thead><tr><th>STARTED (LOCAL)</th><th>MODEL / CASE</th><th>TTFT (ms)</th><th>TOK/S</th><th>REQ/MIN</th><th>CALLS OK</th></tr></thead>'+runs.map(r=>`<tbody><tr><th colspan="5" scope="rowgroup">Run #${r.id} · ${stamp(r.started)} · ${esc(r.status)}</th><td><button data-delete-run="${r.id}" aria-label="Delete run #${r.id}" ${r.status==='Running'?'disabled':''}>Delete run</button></td></tr>`+(grouped.get(r.id)||[]).map(row=>`<tr><td>${stamp(row.started)}</td><td title="${esc(row.url)}">${esc(row.name)}<br>${esc(row.case)}</td><td>${fmt(row.ttft)}</td><td>${fmt(row.tps)}</td><td>${fmt(row.rpm)}</td><td>${row.ok}/${row.attempts}<br>${esc([...new Set(row.errors)].join('; '))}</td></tr>`).join('')+'</tbody>').join('')+'</table>':'No saved runs.';
+  $('table').innerHTML=runs.length?'<table><thead><tr><th>STARTED (LOCAL)</th><th>MODEL / CASE</th><th>TTFT (ms)</th><th>TOK/S</th><th>REQ/MIN</th><th>CALLS OK</th></tr></thead>'+runs.map(r=>`<tbody><tr><th colspan="5" scope="rowgroup">Run #${r.id} · ${stamp(r.started)} · ${esc(r.status)}</th><td><button data-delete-run="${r.id}" aria-label="Delete run #${r.id}" ${r.status==='Running'?'disabled':''}>Delete run</button></td></tr>`+(grouped.get(r.id)||[]).map(row=>`<tr><td>${stamp(row.started)}</td><td title="${esc(row.url)}">${esc(row.name)}<br>${esc(row.case)} · ${esc(row.contextSize||'Short')}${row.initialChars?`<br>${fmt(row.initialChars)} input chars (first prompt)`:''}</td><td>${fmt(row.ttft)}</td><td>${fmt(row.tps)}</td><td>${fmt(row.rpm)}</td><td>${row.ok}/${row.attempts}<br>${esc([...new Set(row.errors)].join('; '))}</td></tr>`).join('')+'</tbody>').join('')+'</table>':'No saved runs.';
 }
 $('table').onclick=async e=>{
   const button=e.target.closest('button[data-delete-run]');
@@ -118,7 +136,7 @@ $('table').onclick=async e=>{
   }catch(err){button.disabled=false;showError(err);}
 };
 const metricNames={ttft:'Time to first token (ms)',tps:'Output tokens / second',rpm:'Requests / minute'};
-const colors=['#bcf48c','#83bfff','#ffbc86','#df9df2'];
+const colors=['#bcf48c','#83bfff','#ffbc86','#df9df2','#f8df76','#75ddd4','#ff989b','#a2a3ff','#e1b99c','#c3ced1'];
 const modelKey=r=>JSON.stringify([r.name,r.url]);
 
 function stats(values){
@@ -128,7 +146,32 @@ function stats(values){
   const sd=n>1?Math.sqrt(values.reduce((sum,v)=>sum+(v-mean)**2,0)/(n-1)):null;
   return {n,mean,sd};
 }
+function modelSummary(rows){
+  if(!rows.length)return '';
+  const groups=new Map();
+  for(const row of rows){
+    const key=modelKey(row);
+    if(!groups.has(key))groups.set(key,{name:row.name,url:row.url,values:{}});
+    const values=groups.get(key).values;
+    for(const metric of Object.keys(metricNames)){
+      if(!values[metric])values[metric]={sum:0,n:0};
+      if(Number.isFinite(row[metric])){values[metric].sum+=row[metric];values[metric].n++;}
+    }
+  }
+  const models=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.url.localeCompare(b.url));
+  const panels=Object.entries(metricNames).map(([metric,title])=>{
+    const means=models.map(m=>{const {sum,n}=m.values[metric];return n?sum/n:null;});
+    const max=means.reduce((peak,v)=>Math.max(peak,v??0),0);
+    const bars=models.map((m,i)=>{
+      const mean=means[i],n=m.values[metric].n;
+      return `<div class="summary-column" title="${esc(m.name)} · ${title}: ${fmt(mean)} (n=${n})"><div class="summary-track"><b style="height:${max?100*(mean??0)/max:0}%;background:${colors[i%colors.length]}"></b></div><span class="summary-axis-name">${esc(m.name)}</span><strong>${fmt(mean)}</strong><span>n=${n}</span></div>`;
+    }).join('');
+    return `<section><h4>${title}</h4><p class="hint">${metric==='ttft'?'Lower':'Higher'} is better · ${max?'Scale: 0 – '+fmt(max):'Baseline: 0'}</p><div class="summary-columns">${bars}</div></section>`;
+  }).join('');
+  return `<section class="chart-card"><h3>Model summary</h3><p class="hint">One mean per model and metric across all workload and context-size measurements in the selected runs. Each metric has its own scale; n counts available measurements.</p><div class="summary-panels">${panels}</div></section>`;
+}
 function comparisonCharts(rows,cases){
+  ({rows,cases}=chartSeries(rows,cases));
   const groups=new Map();
   for(const row of rows){
     const key=modelKey(row);
@@ -162,11 +205,13 @@ function comparisonCharts(rows,cases){
 }
 
 function historyChart(){
-  const target=$('historyPlot'), metric=$('metric').value;
-  const rows=state.results.filter(r=>modelKey(r)===$('historyModel').value && Number.isFinite(Date.parse(r.started)))
-    .sort((a,b)=>Date.parse(a.started)-Date.parse(b.started)||a.id-b.id);
+  $('historyPlot').innerHTML=historyMarkup(state.results.filter(r=>modelKey(r)===$('historyModel').value),state.cases,$('metric').value);
+}
+function historyMarkup(modelRows,workloads,metric){
+  const {rows,cases}=chartSeries(modelRows.filter(r=>Number.isFinite(Date.parse(r.started)))
+    .sort((a,b)=>Date.parse(a.started)-Date.parse(b.started)||a.id-b.id),workloads);
   if(!rows.some(r=>Number.isFinite(r[metric]))){
-    target.innerHTML='<div class="empty">No measurements for this model and metric.</div>';return;
+    return `<div class="empty">${metricNames[metric]}: No measurements for this model and metric.</div>`;
   }
   const t0=Date.parse(rows[0].started),t1=Date.parse(rows[rows.length-1].started);
   const max=rows.reduce((m,r)=>Number.isFinite(r[metric])?Math.max(m,r[metric]):m,0)||1;
@@ -177,7 +222,7 @@ function historyChart(){
     svg+=`<path d="M75 ${py} H695" stroke="#354339"/><text x="65" y="${py+4}" text-anchor="end">${fmt(value)}</text>`;
   }
   const runOrder=[...new Set(rows.map(r=>r.run))];
-  state.cases.forEach((c,i)=>{
+  cases.forEach((c,i)=>{
     const series=rows.filter(r=>r.case===c), byRun=new Map();
     for(const r of series){if(!byRun.has(r.run))byRun.set(r.run,[]);byRun.get(r.run).push(r);}
     let path='',points='',move=true;
@@ -194,9 +239,28 @@ function historyChart(){
   });
   const ticks=t0===t1?[t0]:[t0,(t0+t1)/2,t1];
   for(const t of ticks)svg+=`<text x="${x(t)}" y="207" text-anchor="${t0!==t1&&t===t0?'start':t0!==t1&&t===t1?'end':'middle'}">${esc(stamp(t))}</text>`;
-  const legend=state.cases.map((c,i)=>`<span><b style="background:${colors[i]}"></b>${esc(c)}</span>`).join('');
-  target.innerHTML=`<section class="chart-card"><h3>${metricNames[metric]}</h3><div class="legend">${legend}</div><div class="time-scroll"><svg class="timeline" viewBox="0 0 720 222" role="img" aria-label="${metricNames[metric]} by workload and benchmark time">${svg}</svg></div><p class="hint">Workload start time · local time</p></section>`;
+  const legend=cases.map((c,i)=>`<span><b style="background:${colors[i]}"></b>${esc(c)}</span>`).join('');
+  return `<section class="chart-card"><h3>${metricNames[metric]}</h3><div class="legend">${legend}</div><div class="time-scroll"><svg class="timeline" viewBox="0 0 720 222" role="img" aria-label="${metricNames[metric]} by workload and benchmark time">${svg}</svg></div><p class="hint">Workload start time · local time</p></section>`;
 }
+function reportMarkup(snapshot,filter){
+  const rows=snapshot.results.filter(r=>!filter||r.run===+filter);
+  const histories=new Map();
+  for(const row of snapshot.results){
+    const key=modelKey(row);
+    if(!histories.has(key))histories.set(key,[]);
+    histories.get(key).push(row);
+  }
+  const history=[...histories.values()].map(group=>`<section class="report-history"><h2>Model history: ${esc(group[0].name)}</h2><p>${esc(group[0].url)} · All saved runs</p>${Object.keys(metricNames).map(metric=>historyMarkup(group,snapshot.cases,metric)).join('')}</section>`).join('');
+  return `<div class="report-brand"><img src="/logo.svg" width="64" height="64" alt="Llameros logo"><div>Llameros<h1>API Bench</h1></div></div><h2>Performance comparison</h2><p>Generated ${esc(stamp(Date.now()))} (local time) · ${filter?'Run #'+esc(filter):'All benchmark times'} · ${rows.length} workload measurements.</p>${rows.length?modelSummary(rows)+comparisonCharts(rows,snapshot.cases):'<p>No measurements in the selected run.</p>'}${history}`;
+}
+$('pdfReport').onclick=async()=>{
+  const report=$('printReport');
+  try{
+    report.innerHTML=reportMarkup(state,runFilter);
+    await report.querySelector('img').decode();
+    window.print();
+  }catch(err){showError(err);}
+};
 function showError(e){$('notice').textContent=e.message;}
 function editor(m){
   editing=m; $('form').reset(); $('formError').textContent='';
@@ -225,6 +289,7 @@ $('models').onclick=async e=>{
 function toggle(set,key,checked){if(checked)set.add(key);else set.delete(key);updateCost();}
 $('models').onchange=e=>toggle(selected,+e.target.dataset.model,e.target.checked);
 $('cases').onchange=e=>toggle(workloads,e.target.dataset.case,e.target.checked);
+$('contextSizes').onchange=e=>toggle(sizes,e.target.value,e.target.checked);
 $('repeats').oninput=updateCost;
 $('runFilter').onchange=e=>{runFilter=e.target.value;plot();};
 $('historyModel').onchange=historyChart;
@@ -232,7 +297,7 @@ $('metric').onchange=historyChart;
 $('run').onclick=async()=>{
   submitting=true; updateCost(); $('notice').textContent='';
   try{
-    const r=await api('runs',{models:[...selected],cases:[...workloads],repeats:+$('repeats').value});
+    const r=await api('runs',{models:[...selected],cases:[...workloads],contextSizes:[...sizes],repeats:+$('repeats').value});
     trackedRun=r.id;runFilter='';await refresh();$('logRun').value=String(r.id);
   }catch(err){showError(err);}finally{submitting=false;updateCost();}
 };

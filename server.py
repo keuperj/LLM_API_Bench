@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from bench import CASES, measure
+from bench import CASES, CONTEXT_SIZES, measure
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / '.bench' / 'history.sqlite3'
@@ -55,11 +55,11 @@ def worker(run, models, cases, repeats):
 
     try:
         for model in models:
-            for case in cases:
+            for case, size in cases:
                 started = now()
-                context = f"{model['name']} · {case}"
+                context = f"{model['name']} · {case} · {size}"
                 report('INFO', 'Starting workload.')
-                result = measure(model, case, repeats, report)
+                result = measure(model, case, repeats, report, size)
                 if result['errors']:
                     status = 'Completed with errors'
                 with db() as c:
@@ -99,14 +99,18 @@ def launch(data):
     require(isinstance(ids, list) and 0 < len(ids) <= 32 and all(type(i) is int for i in ids) and len(ids) == len(set(ids)), 'Select 1–32 different models')
     require(isinstance(cases, list) and cases and all(isinstance(s, str) and s in CASES for s in cases) and len(cases) == len(set(cases)), 'Select valid workloads')
     require(type(repeats) is int and 1 <= repeats <= 10, 'Use 1–10 repetitions')
+    sizes = data.get('contextSizes', ['Short'])
+    require(isinstance(sizes, list) and all(isinstance(s, str) and s in CONTEXT_SIZES for s in sizes)
+            and len(set(sizes)) == len(sizes) and (sizes or cases == ['Chat']), 'Select valid context sizes')
+    variants = [(case, size) for case in cases for size in (['Short'] if case == 'Chat' else sizes)]
     with guard:
         with db() as c:
             require(not c.execute("SELECT 1 FROM runs WHERE status='Running'").fetchone(), 'A benchmark is already running')
             models = [dict(r) for r in c.execute('SELECT * FROM models') if r['id'] in ids]
             require(len(models) == len(ids), 'Unknown model')
             run = c.execute('INSERT INTO runs(started,status,total,repeats) VALUES(?,?,?,?)',
-                            (now(), 'Running', len(models)*len(cases), repeats)).lastrowid
-        threading.Thread(target=worker, args=(run, models, cases, repeats), daemon=True).start()
+                            (now(), 'Running', len(models)*len(variants), repeats)).lastrowid
+        threading.Thread(target=worker, args=(run, models, variants, repeats), daemon=True).start()
     return run
 
 
@@ -143,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             with db() as c:
                 return self.reply(dict(cases=list(CASES), models=[dict(r) for r in c.execute('SELECT id,name,url,secret != \'\' AS hasKey FROM models')],
                     runs=[dict(r) for r in c.execute('SELECT * FROM runs ORDER BY id DESC')],
-                    results=[{**dict(r), **json.loads(r['metrics'])} for r in c.execute('SELECT * FROM results ORDER BY id DESC')]))
+                    results=[{**dict(r), 'contextSize':'Short', **json.loads(r['metrics'])} for r in c.execute('SELECT * FROM results ORDER BY id DESC')]))
         files = {'/': ('index.html','text/html; charset=utf-8'), '/app.js': ('app.js','text/javascript'), '/style.css': ('style.css','text/css'), '/logo.svg': ('logo.svg','image/svg+xml')}
         files.update({f'/{name}': (name, 'image/png') for name in ('bmftr.png', 'forschung-an-haw.png')})
         if self.path not in files:

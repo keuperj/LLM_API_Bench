@@ -50,6 +50,41 @@ def serve(handler):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_context_matrix(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(Provider) as provider:
+            server.init()
+            with server.db() as c:
+                server.save(c,dict(name='first',url=f'http://127.0.0.1:{provider.server_port}/chat',key='secret-value'))
+            config=dict(models=[1],cases=list(bench.CASES),repeats=1)
+            for bad in ([], ['Huge'], ['Long','Long']):
+                with self.assertRaises(ValueError):
+                    server.launch(dict(config,contextSizes=bad))
+            run=server.launch(dict(config,contextSizes=list(bench.CONTEXT_SIZES)))
+            for _ in range(160):
+                with server.db() as c:
+                    status,total=c.execute('SELECT status,total FROM runs WHERE id=?',(run,)).fetchone()
+                if status!='Running': break
+                time.sleep(.025)
+            self.assertEqual((status,total),('Complete',10))
+            with server.db() as c:
+                rows=[json.loads(r[0]) for r in c.execute('SELECT metrics FROM results ORDER BY id')]
+            self.assertEqual(len(rows),10)
+            self.assertEqual(len(provider.calls),16)
+            offset=0
+            for row in rows:
+                case,size=row['case'],row['contextSize']
+                prompts=bench.workload_prompts(case,size)
+                n=len(prompts)
+                self.assertEqual(row['initialChars'],len(prompts[0]))
+                if size=='Short': self.assertEqual(prompts,bench.CASES[case])
+                else:
+                    self.assertNotEqual(case,'Chat')
+                    self.assertTrue(bench.CONTEXT_SIZES[size]<=len(prompts[0])<bench.CONTEXT_SIZES[size]+500)
+                for stage,call in enumerate(provider.calls[offset:offset+n]):
+                    self.assertEqual(call['messages'][0]['content'],prompts[0])
+                    self.assertEqual(len(call['messages']),2*stage+1)
+                offset+=n
+
     def test_openai_request_uses_completion_limit(self):
         messages = [{'role':'user','content':'test'}]
         with patch('bench.build_opener') as opener:
