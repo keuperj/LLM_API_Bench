@@ -86,3 +86,14 @@ for(const status of ['Complete','Completed with errors']){
   assert.equal(element('setupBar').value,2);
 }
 console.log('Run setup progress checks passed.');
+const slot={batch:'fixture',planned:'2026-03-01T10:00:00Z',deadline:'2026-03-01T12:00:00Z',total:1};
+context.fixture.runs=[{...slot,id:101,position:2,status:'Scheduled'},{...slot,id:100,position:1,status:'Complete'}];
+context.fixture.results=[{run:100}];
+context.updateSetupProgress();
+assert.equal(element('setupBar').max,2);
+assert.equal(element('setupBar').value,1);
+assert.match(element('setupStatus').textContent,/Waiting · next start.*1\/2 repetitions finished/);
+context.fixture.runs[0].status='Running';context.updateSetupProgress();
+assert.match(element('setupStatus').textContent,/Running #101/);
+context.fixture.runs[0].status='Missed';context.updateSetupProgress();
+assert.match(element('setupStatus').textContent,/Schedule finished.*Missed/);

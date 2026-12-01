@@ -14,6 +14,10 @@ Chat exercises conversational planning; comprehension requires reasoning over a 
 
 Direct OpenAI `gpt-5-mini` requests use minimal reasoning effort so the 512-token completion budget is less likely to be spent before visible text arrives. TTFT still measures the first visible text, not reasoning or metadata. The Log distinguishes a token limit reached without text from a stream that ended prematurely.
 
+### Scheduled benchmarks
+
+**Schedule Benchmark** uses the same models, workloads, context sizes and call budget as **Run benchmark**, but spreads the selected repetitions over **Window (hours)** (0.001–168 hours). For example, 4 repetitions over 2 hours schedules one full suite at a random time in each half-hour interval. Each repetition is saved as a separate timestamped run. The server reserves the benchmark slot from scheduling until the last repetition finishes; the progress bar shows completed workloads and the next start even after a page refresh. You may close the tab, but keep the server running. Restarting interrupts pending repetitions rather than replaying paid requests. If a repetition overruns the next target, that run starts as soon as possible within the window; starts that miss the window are marked **Missed**. An already-running suite can finish after the window ends.
+
 ### Input context sizes
 
 In **Run setup → Input context sizes**, select one or more sizes for Text Comprehension, Coding and Multi-Agent Coding. **Short** is selected by default and uses the original prompts. **Medium** adds about 16,000 characters of deterministic input and **Long** adds about 64,000. These are character targets, not exact token counts or a change to the model’s configured context window. Larger inputs may exceed a provider’s limit or incur additional charges. The output cap is unchanged.

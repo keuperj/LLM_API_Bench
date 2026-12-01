@@ -7,6 +7,7 @@ const descriptions = ['A conversational planning request','Read a dispatch and r
 let state, editing, timer, selected = new Set(), workloads = new Set(), runFilter = '', submitting = false;
 let logRequest = 0;
 let trackedRun = null;
+const activeRun=r=>r.status==='Running'||r.status==='Scheduled';
 const sizes = new Set(['Short']);
 const sizeOrder = ['Short','Medium','Long'];
 function estimatedCalls(cases, count){
@@ -68,13 +69,26 @@ function updateCost(){
   $('contextSizes').disabled=!needsSize;
   const n = selected.size * estimatedCalls(workloads,sizes.size) * Number($('repeats').value);
   $('cost').textContent = `Up to ${n} API call${n===1?'':'s'} · Provider charges may apply.`;
-  $('run').disabled = submitting || !n || (needsSize && !sizes.size) || !$('repeats').validity.valid || state.runs.some(r=>r.status==='Running');
+  $('run').disabled = submitting || !n || (needsSize && !sizes.size) || !$('repeats').validity.valid || state.runs.some(activeRun);
+  $('schedule').disabled=$('run').disabled || !$('hours').validity.valid;
 }
 function updateSetupProgress(){
-  const run=state.runs.find(r=>r.status==='Running') || state.runs.find(r=>r.id===trackedRun);
+  const run=state.runs.find(activeRun) || state.runs.find(r=>r.id===trackedRun);
   $('setupProgress').hidden=!run;
   if(!run)return;
   trackedRun=run.id;
+  if(run.batch){
+    const slots=state.runs.filter(r=>r.batch===run.batch).sort((a,b)=>a.position-b.position);
+    const current=slots.find(activeRun),ids=new Set(slots.map(r=>r.id));
+    const total=slots.reduce((n,r)=>n+r.total,0), done=state.results.filter(r=>ids.has(r.run)).length;
+    $('setupBar').max=total;$('setupBar').value=done;
+    const phase=current?(current.status==='Scheduled'?`Waiting · next start ${stamp(current.planned)}`:`Running #${current.id}`):'Schedule finished';
+    const completed=slots.filter(r=>!activeRun(r)).length;
+    const issues=slots.filter(r=>!activeRun(r)&&r.status!=='Complete').map(r=>`#${r.id}: ${r.status}`);
+    const text=`${phase} · ${completed}/${slots.length} repetitions finished · ${done}/${total} workloads · window ends ${stamp(slots[0].deadline)}${issues.length?' · '+issues.join(', '):''}`;
+    if($('setupStatus').textContent!==text)$('setupStatus').textContent=text;
+    return;
+  }
   const done=state.results.filter(r=>r.run===run.id).length;
   $('setupBar').max=run.total;
   $('setupBar').value=done;
@@ -104,7 +118,7 @@ async function refresh(){
   $('historyModel').innerHTML=[...models].map(([key,r])=>`<option value="${esc(key)}">${esc(r.name)} · ${esc(r.url)}</option>`).join('');
   if(models.has(previousModel))$('historyModel').value=previousModel;
   updateCost(); updateSetupProgress(); plot();
-  if(state.runs.some(r=>r.status==='Running')) timer=setTimeout(()=>refresh().catch(showError),1100);
+  if(state.runs.some(activeRun)) timer=setTimeout(()=>refresh().catch(showError),state.runs.some(r=>r.status==='Running')?1100:5000);
 }
 function plot(){
   const rows=state.results.filter(r=>!runFilter || r.run===+runFilter);
@@ -291,14 +305,17 @@ $('models').onchange=e=>toggle(selected,+e.target.dataset.model,e.target.checked
 $('cases').onchange=e=>toggle(workloads,e.target.dataset.case,e.target.checked);
 $('contextSizes').onchange=e=>toggle(sizes,e.target.value,e.target.checked);
 $('repeats').oninput=updateCost;
+$('hours').oninput=updateCost;
 $('runFilter').onchange=e=>{runFilter=e.target.value;plot();};
 $('historyModel').onchange=historyChart;
 $('metric').onchange=historyChart;
-$('run').onclick=async()=>{
+async function startBenchmark(scheduled){
   submitting=true; updateCost(); $('notice').textContent='';
   try{
-    const r=await api('runs',{models:[...selected],cases:[...workloads],contextSizes:[...sizes],repeats:+$('repeats').value});
+    const r=await api('runs',{models:[...selected],cases:[...workloads],contextSizes:[...sizes],repeats:+$('repeats').value,...(scheduled?{hours:+$('hours').value}:{})});
     trackedRun=r.id;runFilter='';await refresh();$('logRun').value=String(r.id);
   }catch(err){showError(err);}finally{submitting=false;updateCost();}
-};
+}
+$('run').onclick=()=>startBenchmark(false);
+$('schedule').onclick=()=>startBenchmark(true);
 refresh().catch(showError);

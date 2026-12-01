@@ -50,6 +50,50 @@ def serve(handler):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_schedule_reservation_and_execution(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(Provider) as provider:
+            server.init()
+            with server.db() as c:
+                server.save(c,dict(name='first',url=f'http://127.0.0.1:{provider.server_port}/chat',key='secret-value'))
+            config=dict(models=[1],cases=['Coding'],contextSizes=['Medium'],repeats=3)
+            for hours in (None,0,-1,'1',True,169,float('nan')):
+                with self.assertRaises(ValueError): server.launch(dict(config,hours=hours))
+            # Capture the worker so the reservation can be tested before the first random start.
+            with patch('server.threading.Thread') as thread:
+                first=server.launch(dict(config,hours=2))
+                batch,slots,deadline,models,variants=thread.call_args.kwargs['args']
+                self.assertEqual(slots[0][0],first)
+                for i,(_,planned) in enumerate(slots):
+                    self.assertLessEqual(deadline-7200+i*2400,planned)
+                    self.assertLess(planned,deadline-7200+(i+1)*2400)
+                for new in (config,dict(config,hours=1)):
+                    with self.assertRaisesRegex(ValueError,'already running or scheduled'):server.launch(new)
+            def no_wait(_):
+                with self.assertRaises(ValueError):server.launch(config)
+            # Replace only the scheduler clock, not the mock HTTP provider's clock.
+            with patch('server.time') as clock:
+                clock.time.return_value=deadline-1
+                clock.sleep.side_effect=no_wait
+                server.scheduled_worker(batch,slots,deadline,models,variants)
+            self.assertEqual(len(provider.calls),3)
+            with server.db() as c:
+                self.assertEqual([tuple(r) for r in c.execute('SELECT status,total,repeats FROM runs')],[('Complete',1,1)]*3)
+                self.assertEqual(c.execute('SELECT COUNT(DISTINCT run) FROM results').fetchone()[0],3)
+            with patch('server.threading.Thread') as thread:
+                server.launch(dict(config,hours=1))
+                args=thread.call_args.kwargs['args']
+            with patch('server.time') as clock:
+                clock.time.return_value=args[2]+1
+                server.scheduled_worker(*args)
+            self.assertEqual(len(provider.calls),3)
+            with server.db() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM runs WHERE status='Missed'").fetchone()[0],3)
+            with patch('server.threading.Thread'):
+                server.launch(dict(config,hours=1))
+            server.init()
+            with server.db() as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM runs WHERE status='Interrupted'").fetchone()[0],3)
+
     def test_context_matrix(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(Provider) as provider:
             server.init()

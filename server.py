@@ -2,8 +2,11 @@
 import argparse
 import json
 import os
+import random
 import sqlite3
 import threading
+import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +22,15 @@ guard = threading.Lock()
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+
+
+def iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec='milliseconds')
+
+
+def schedule_times(start, hours, repeats):
+    width = hours * 3600 / repeats
+    return [start + (i + random.random()) * width for i in range(repeats)]
 
 
 @contextmanager
@@ -40,8 +52,9 @@ def init():
         CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,started TEXT,status TEXT,total INTEGER,repeats INTEGER);
         CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY,run INTEGER,model INTEGER,name TEXT,url TEXT,started TEXT,metrics TEXT);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,run INTEGER,at TEXT,level TEXT,context TEXT,message TEXT);
+        CREATE TABLE IF NOT EXISTS slots(run INTEGER PRIMARY KEY,batch TEXT,position INTEGER,planned TEXT,deadline TEXT);
         CREATE INDEX IF NOT EXISTS events_by_run ON events(run,id);''')
-        c.execute("UPDATE runs SET status='Interrupted' WHERE status='Running'")
+        c.execute("UPDATE runs SET status='Interrupted' WHERE status IN ('Running','Scheduled')")
 
 
 def worker(run, models, cases, repeats):
@@ -94,23 +107,64 @@ def save(c, data):
         c.execute('INSERT INTO models(name,url,secret) VALUES(?,?,?)', (name, url, key))
 
 
+def scheduled_worker(batch, slots, deadline, models, variants):
+    try:
+        for run, planned in slots:
+            time.sleep(max(0, planned - time.time()))
+            with db() as c:
+                if time.time() >= deadline:
+                    c.execute("UPDATE runs SET status='Missed' WHERE id=?", (run,))
+                    continue
+                c.execute("UPDATE runs SET started=?,status='Running' WHERE id=?", (now(), run))
+            worker(run, models, variants, 1)
+    finally:
+        # A scheduler failure must not leave the workspace permanently reserved.
+        with db() as c:
+            c.execute("UPDATE runs SET status='Failed' WHERE id IN (SELECT run FROM slots WHERE batch=?) AND status IN ('Running','Scheduled')", (batch,))
+
+
 def launch(data):
     ids, cases, repeats = [data.get(k) for k in ('models', 'cases', 'repeats')]
     require(isinstance(ids, list) and 0 < len(ids) <= 32 and all(type(i) is int for i in ids) and len(ids) == len(set(ids)), 'Select 1–32 different models')
     require(isinstance(cases, list) and cases and all(isinstance(s, str) and s in CASES for s in cases) and len(cases) == len(set(cases)), 'Select valid workloads')
     require(type(repeats) is int and 1 <= repeats <= 10, 'Use 1–10 repetitions')
+    hours = data.get('hours')
+    if 'hours' in data:
+        require(type(hours) in (float, int) and 0.001 <= hours <= 168, 'Schedule window must be 0.001–168 hours')
     sizes = data.get('contextSizes', ['Short'])
     require(isinstance(sizes, list) and all(isinstance(s, str) and s in CONTEXT_SIZES for s in sizes)
             and len(set(sizes)) == len(sizes) and (sizes or cases == ['Chat']), 'Select valid context sizes')
     variants = [(case, size) for case in cases for size in (['Short'] if case == 'Chat' else sizes)]
     with guard:
         with db() as c:
-            require(not c.execute("SELECT 1 FROM runs WHERE status='Running'").fetchone(), 'A benchmark is already running')
+            c.execute('BEGIN IMMEDIATE')
+            require(not c.execute("SELECT 1 FROM runs WHERE status IN ('Running','Scheduled')").fetchone(), 'A benchmark is already running or scheduled')
             models = [dict(r) for r in c.execute('SELECT * FROM models') if r['id'] in ids]
             require(len(models) == len(ids), 'Unknown model')
-            run = c.execute('INSERT INTO runs(started,status,total,repeats) VALUES(?,?,?,?)',
-                            (now(), 'Running', len(models)*len(variants), repeats)).lastrowid
-        threading.Thread(target=worker, args=(run, models, variants, repeats), daemon=True).start()
+            insert = 'INSERT INTO runs(started,status,total,repeats) VALUES(?,?,?,?)'
+            total = len(models)*len(variants)
+            if hours is None:
+                run = c.execute(insert, (now(), 'Running', total, repeats)).lastrowid
+                target,args = worker,(run, models, variants, repeats)
+                ids_created = [run]
+            else:
+                start = time.time()
+                deadline = start + hours*3600
+                batch = uuid.uuid4().hex
+                slots = []
+                for position, planned in enumerate(schedule_times(start, hours, repeats), 1):
+                    slot = c.execute(insert, (iso(planned), 'Scheduled', total, 1)).lastrowid
+                    c.execute('INSERT INTO slots VALUES(?,?,?,?,?)', (slot,batch,position,iso(planned),iso(deadline)))
+                    slots.append((slot, planned))
+                ids_created = [slot for slot, _ in slots]
+                run = ids_created[0]
+                target,args = scheduled_worker,(batch, slots, deadline, models, variants)
+        try:
+            threading.Thread(target=target, args=args, daemon=True).start()
+        except RuntimeError:
+            with db() as c:
+                c.executemany("UPDATE runs SET status='Failed' WHERE id=?", [(i,) for i in ids_created])
+            raise ValueError('Unable to start benchmark worker') from None
     return run
 
 
@@ -146,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/state':
             with db() as c:
                 return self.reply(dict(cases=list(CASES), models=[dict(r) for r in c.execute('SELECT id,name,url,secret != \'\' AS hasKey FROM models')],
-                    runs=[dict(r) for r in c.execute('SELECT * FROM runs ORDER BY id DESC')],
+                    runs=[dict(r) for r in c.execute('SELECT runs.*,batch,position,planned,deadline FROM runs LEFT JOIN slots ON slots.run=runs.id ORDER BY runs.id DESC')],
                     results=[{**dict(r), 'contextSize':'Short', **json.loads(r['metrics'])} for r in c.execute('SELECT * FROM results ORDER BY id DESC')]))
         files = {'/': ('index.html','text/html; charset=utf-8'), '/app.js': ('app.js','text/javascript'), '/style.css': ('style.css','text/css'), '/logo.svg': ('logo.svg','image/svg+xml')}
         files.update({f'/{name}': (name, 'image/png') for name in ('bmftr.png', 'forschung-an-haw.png')})
@@ -176,8 +230,10 @@ class Handler(BaseHTTPRequestHandler):
                     row = c.execute('SELECT status FROM runs WHERE id=? AND started=?', (run, started)).fetchone()
                     if not row:
                         return self.reply({'error':'Run no longer exists'}, status=404)
-                    if row['status'] == 'Running':
-                        return self.reply({'error':'A running benchmark cannot be deleted'}, status=409)
+                    if row['status'] in ('Running','Scheduled') or c.execute('''SELECT 1 FROM slots s JOIN runs r ON r.id=s.run
+                            WHERE s.batch=(SELECT batch FROM slots WHERE run=?) AND r.status IN ('Running','Scheduled')''',(run,)).fetchone():
+                        return self.reply({'error':'An active benchmark or schedule cannot be deleted'}, status=409)
+                    c.execute('DELETE FROM slots WHERE run=?', (run,))
                     c.execute('DELETE FROM events WHERE run=?', (run,))
                     c.execute('DELETE FROM results WHERE run=?', (run,))
                     c.execute('DELETE FROM runs WHERE id=?', (run,))
