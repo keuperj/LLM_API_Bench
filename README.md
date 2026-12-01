@@ -14,6 +14,54 @@ Chat exercises conversational planning; comprehension requires reasoning over a 
 
 Direct OpenAI `gpt-5-mini` requests use minimal reasoning effort so the 512-token completion budget is less likely to be spent before visible text arrives. TTFT still measures the first visible text, not reasoning or metadata. The Log distinguishes a token limit reached without text from a stream that ended prematurely.
 
+### Workload examples
+
+The inputs below are the user messages sent by [the benchmark runner](bench.py). The outputs are illustrative replies, not captured responses or answers a model must match.
+
+#### Chat
+
+**Input:** A friend has one afternoon to learn bread baking. Suggest a short plan and ask a follow-up question.
+
+**Example output:** Try flatbread so you can practice mixing, resting, and cooking in one afternoon. Mix the dough first, then let it rest while you clear a space to roll it out. Cook one round in a hot skillet and taste it before rolling the rest: would you prefer a thinner, crisper bread or a thicker, softer one?
+
+#### Text Comprehension
+
+**Input:** Read this dispatch: The north depot shipped 48 crates on Monday. Eight returned damaged. The south depot shipped 30 on Tuesday, all intact. Only undamaged crates earn a $5 credit. Summarize the events and calculate each depot’s credit, citing the relevant figures.
+
+**Example output:** North earns **$200**: 40 of Monday’s 48 crates qualify after subtracting the 8 damaged returns (40 × $5). South earns **$150**: all 30 crates shipped Tuesday arrived intact (30 × $5).
+
+#### Coding
+
+**Input:** Implement a Python function that merges overlapping integer intervals. Include tests for empty input and touching endpoints.
+
+**Example output:** Treat intervals as closed: `(1, 3)` and `(3, 5)` share the endpoint `3`, so they merge.
+
+```python
+def merge_intervals(intervals):
+    merged = []
+    for start, end in sorted(intervals):
+        if merged and start <= merged[-1][1]:
+            left, right = merged[-1]
+            merged[-1] = (left, max(right, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+assert merge_intervals([]) == []
+assert merge_intervals([(3, 5), (1, 3)]) == [(1, 5)]
+```
+
+#### Multi-Agent Coding
+
+The same model receives up to three requests per repetition. Each request includes the previous messages and replies; the reviewer sees the actual implementation, not just the original task.
+
+| Stage | New input message | Example output |
+| --- | --- | --- |
+| Planner | As planner, outline a solution: Implement a Python function that merges overlapping integer intervals. Include tests for empty input and touching endpoints. | Sort by start, then scan left to right. Extend the last interval when the next start is at or before its end; otherwise append a new interval. Test empty input and a shared endpoint. |
+| Implementer | As implementer, write the code and tests using the plan. | The `merge_intervals` function and two assertions shown in **Coding** above. |
+| Reviewer | As reviewer, inspect the implementation against the task and suggest corrections. | The `<=` comparison correctly merges touching endpoints. Add `assert merge_intervals([(1, 8), (2, 3), (10, 12)]) == [(1, 8), (10, 12)]` to check that a nested interval does not shrink the result and a disjoint interval stays separate. |
+
 ### Dashboard screenshots
 
 These screenshots show the running interface with **synthetic data**, not performance claims about real providers.
