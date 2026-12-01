@@ -1,2 +1,31 @@
-# LLM_API_Bench
-Benchmarking LLM APIs
+# Llameros API Bench
+
+A local web console for comparing streaming LLM APIs, part of [Llameros](https://www.llameros.org). Python 3.10+; no package installation, build step, chart CDN, or browser extension required.
+
+```sh
+python3 server.py
+```
+
+Open `http://127.0.0.1:8765` (change with `--port`). Add each provider’s exact model ID, **full chat-completions endpoint URL**, and optional bearer key. Select models and workloads, set repetitions, review the projected API call count, and run. Calls may incur provider charges. Endpoints must accept OpenAI-compatible SSE chat completions with `stream_options.include_usage` and `max_tokens`; other protocols need an adapter.
+
+Chat exercises conversational planning; comprehension requires reasoning over a supplied dispatch; coding asks for a function and tests. Multi-agent coding chains a planner, implementer, and reviewer on the **same selected model**, passing the conversation forward. Generated code is never executed. This measures service performance, not answer quality.
+
+### Reading results
+
+Each run stores a UTC start time and a timestamped result per model/workload, including endpoint identity and success/error counts. In **Results & history**, select a run to compare models, or select **All benchmark times** and one workload to compare repeated runs. Times are displayed in your local timezone.
+
+- **TTFT (ms):** mean request-to-first-visible-text delay for successful requests; metadata-only chunks do not count.
+- **Output tokens/s:** sum of provider-reported completion tokens divided by aggregate end-to-end request time for successful calls with usage. This includes first-token wait; it is not decode-only speed. A dash means no usable measurement.
+- **Requests/min:** successful API calls divided by elapsed workload minutes, including failed attempts. Calls are sequential, with no automatic retries; this measures observed single-client throughput, not maximum concurrency or a provider quota. Each multi-agent stage is a separate call. A failed stage skips dependent stages in that repetition.
+
+### Storage and operation
+
+Open **Log**, then select a run to inspect its timestamped workload and request events. New runs record repetition, agent stage, timings, and diagnostic errors without logging keys, prompts, headers, or response bodies. The log updates during active runs. Runs from before logging was introduced show their saved workload summaries instead; more detailed errors cannot be recovered retroactively.
+
+The app binds only to loopback and is intended for one trusted local user. Run one instance per database. Models, bearer keys and results are stored in `.bench/history.sqlite3` beside the server; keys are **not encrypted at rest**. New database files are owner-only. Protect this directory and its backups; do not expose the app through a public proxy. Use HTTPS for remote providers and enter keys only in the key field. Endpoint URLs are retained in historical results. Raw outputs and provider error bodies are not stored. Removing a model preserves its history. Restarting marks unfinished runs interrupted and preserves completed workload results.
+
+### Verification
+
+`python3 -m unittest -v` runs an HTTP integration test with temporary SQLite storage and a local streaming fixture; no paid API or credentials needed. `node --check static/app.js` optionally checks browser script syntax.
+
+The dashboard uses the parent project's forest-green and lime palette and original llama logo. The upstream logo license is included in `static/LOGO-LICENSE.txt`.

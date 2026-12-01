@@ -1,0 +1,127 @@
+"""Fixed workloads and timing for streaming chat-completions endpoints."""
+import json
+import socket
+import ssl
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+
+TASK = 'Implement a Python function that merges overlapping integer intervals. Include tests for empty input and touching endpoints.'
+CASES = {
+    'Chat': ['A friend has one afternoon to learn bread baking. Suggest a short plan and ask a follow-up question.'],
+    'Text Comprehension': ['Read this dispatch: The north depot shipped 48 crates on Monday. Eight returned damaged. The south depot shipped 30 on Tuesday, all intact. Only undamaged crates earn a $5 credit. Summarize the events and calculate each depot’s credit, citing the relevant figures.'],
+    'Coding': [TASK],
+    'Multi-Agent Coding': ['As planner, outline a solution: ' + TASK, 'As implementer, write the code and tests using the plan.', 'As reviewer, inspect the implementation against the task and suggest corrections.'],
+}
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None  # Never forward a bearer credential to a redirect target.
+
+
+def stream(model, messages):
+    headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
+    if model['secret']:
+        headers['Authorization'] = 'Bearer ' + model['secret']
+    body = dict(model=model['name'], messages=messages, stream=True,
+                max_tokens=512, stream_options={'include_usage': True})
+    req = Request(model['url'], json.dumps(body).encode(), headers)
+    opener = build_opener(NoRedirect())
+    pieces, size, tokens, first, finished = [], 0, None, None, False
+    start = time.perf_counter()
+    try:
+        with opener.open(req, timeout=60) as response:
+            while True:
+                line = response.readline(262145)
+                if len(line) > 262144 or time.perf_counter() - start > 180:
+                    raise ValueError('Stream exceeded safety limits')
+                if not line:
+                    break
+                if not line.startswith(b'data:'):
+                    continue
+                data = line[5:].strip()
+                if data == b'[DONE]':
+                    finished = True
+                    break
+                event = json.loads(data)
+                if 'error' in event:
+                    raise ValueError('Provider returned a stream error')
+                count = (event.get('usage') or {}).get('completion_tokens')
+                if type(count) is int and count > 0:
+                    tokens = count
+                for choice in event.get('choices', []):
+                    finished |= choice.get('finish_reason') is not None
+                    text = choice.get('delta', {}).get('content')
+                    if text:
+                        if first is None:
+                            first = time.perf_counter()
+                        size += len(text)
+                        if size > 200000:
+                            raise ValueError('Output too large')
+                        pieces.append(text)
+    except HTTPError as exc:
+        raise ValueError(f'Provider HTTP {exc.code}') from None
+    if first is None or not finished:
+        raise ValueError('Incomplete stream or no text output')
+    return ''.join(pieces), first - start, time.perf_counter() - start, tokens
+
+
+def failure(exc):
+    # Only emit known messages, never provider text or raw exception details.
+    safe = {'Stream exceeded safety limits', 'Provider returned a stream error',
+            'Output too large', 'Incomplete stream or no text output'}
+    msg = str(exc)
+    if msg in safe or (msg.startswith('Provider HTTP ') and msg[14:].isdigit()):
+        return msg
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    for kind, hint in ((ssl.SSLCertVerificationError, 'TLS certificate verification failed; check the certificate and trusted CA.'),
+                       (ssl.SSLError, 'TLS handshake failed; check HTTPS configuration.'),
+                       (socket.gaierror, 'DNS lookup failed; check the endpoint hostname.'),
+                       (TimeoutError, 'Request timed out waiting for the endpoint.'),
+                       (ConnectionRefusedError, 'Connection refused; check the host, port and service.'),
+                       (json.JSONDecodeError, 'Invalid JSON in the event stream; check endpoint compatibility.')):
+        if isinstance(reason, kind):
+            return hint
+    return 'Connection or stream format error'
+
+
+def measure(model, case, repeats, report=None):
+    latencies, errors = [], []
+    known_time = token_count = attempts = 0
+    start = time.perf_counter()
+    logging_time = 0
+    for rep in range(1, repeats + 1):
+        messages = []
+        for stage, prompt in enumerate(CASES[case]):
+            messages.append(dict(role='user', content=prompt))
+            attempts += 1
+            label = f'Repetition {rep}/{repeats}'
+            if case == 'Multi-Agent Coding':
+                label += ' · ' + ('planner', 'implementer', 'reviewer')[stage]
+            call_start = time.perf_counter()
+            try:
+                text, ttft, elapsed, tokens = stream(model, messages)
+            except Exception as exc:
+                msg = failure(exc)
+                errors.append(msg)
+                level, detail = 'ERROR', f'{msg} ({1000*(time.perf_counter()-call_start):.0f} ms)'
+            else:
+                latencies.append(ttft)
+                if tokens is not None:
+                    token_count += tokens
+                    known_time += elapsed
+                messages.append(dict(role='assistant', content=text))
+                level, detail = 'INFO', f'Completed in {1000*elapsed:.0f} ms; TTFT {1000*ttft:.0f} ms; completion tokens: {tokens if tokens is not None else "unavailable"}.'
+            if report:
+                before = time.perf_counter()
+                report(level, f'{label}: {detail}')
+                logging_time += time.perf_counter() - before
+            if level == 'ERROR':
+                break
+    wall = time.perf_counter() - start - logging_time
+    return dict(case=case, attempts=attempts, ok=len(latencies), errors=errors,
+                ttft=1000 * sum(latencies) / len(latencies) if latencies else None,
+                tps=token_count / known_time if known_time else None,
+                rpm=60 * len(latencies) / wall)
