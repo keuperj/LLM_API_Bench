@@ -12,7 +12,9 @@ Chat exercises conversational planning; comprehension requires reasoning over a 
 
 ### Reading results
 
-Each run stores a UTC start time and a timestamped result per model/workload, including endpoint identity and success/error counts. In **Results & history**, select a run to compare models, or select **All benchmark times** and one workload to compare repeated runs. Times are displayed in your local timezone.
+In **Results & history**, three grouped bar charts compare all four workloads for each saved model name and endpoint. **All benchmark times** gives each available run-level measurement equal weight. Labels show mean, sample standard deviation (n−1, for two or more measurements), and count. Single-run mode shows the individual values. Missing metrics are excluded, not counted as zero; zero RPM from an entirely failed workload is an observed value. Partial runs contribute the measurements they recorded.
+
+Under **Model history**, select a model/endpoint and a metric to plot all workloads against their recorded workload start times, regardless of the comparison run filter. Hover over points for exact local timestamps, values and run IDs. Archived models remain selectable even after deletion. Raw values and failures remain available under **Individual run measurements** and **Log**.
 
 - **TTFT (ms):** mean request-to-first-visible-text delay for successful requests; metadata-only chunks do not count.
 - **Output tokens/s:** sum of provider-reported completion tokens divided by aggregate end-to-end request time for successful calls with usage. This includes first-token wait; it is not decode-only speed. A dash means no usable measurement.

@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from urllib.error import HTTPError
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -88,6 +89,21 @@ class WorkflowTest(unittest.TestCase):
             for sensitive in ('secret-value', url, 'example answer', server.CASES['Chat'][0]):
                 self.assertNotIn(sensitive,json.dumps(events))
             self.assertEqual(api('state')['results'],state['results'])
+            run = state['runs'][0]
+            with server.db() as c:
+                c.execute("INSERT INTO runs(id,started,status,total,repeats) VALUES(2,'later','Running',1,1)")
+            for body, code in [(dict(id=2,started='later'),409), (dict(id=1,started='stale'),404)]:
+                with self.assertRaises(HTTPError) as err:
+                    api('runs/delete',body)
+                self.assertEqual(err.exception.code,code)
+            models = api('state')['models']
+            api('runs/delete',dict(id=run['id'],started=run['started']))
+            after = api('state')
+            self.assertEqual(after['results'],[])
+            self.assertEqual(after['models'],models)
+            self.assertEqual([r['id'] for r in after['runs']],[2])
+            with server.db() as c:
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM events WHERE run=1').fetchone()[0],0)
 
 
 if __name__ == '__main__':

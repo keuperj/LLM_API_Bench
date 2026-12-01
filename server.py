@@ -163,6 +163,19 @@ class Handler(BaseHTTPRequestHandler):
             with db() as c:
                 if self.path == '/api/models':
                     save(c, data)
+                elif self.path == '/api/runs/delete':
+                    run, started = data.get('id'), data.get('started')
+                    require(type(run) is int and 0 < run < 2**63 and isinstance(started, str), 'Invalid run')
+                    # Check the snapshot too: SQLite can reuse a deleted run ID.
+                    c.execute('BEGIN IMMEDIATE')
+                    row = c.execute('SELECT status FROM runs WHERE id=? AND started=?', (run, started)).fetchone()
+                    if not row:
+                        return self.reply({'error':'Run no longer exists'}, status=404)
+                    if row['status'] == 'Running':
+                        return self.reply({'error':'A running benchmark cannot be deleted'}, status=409)
+                    c.execute('DELETE FROM events WHERE run=?', (run,))
+                    c.execute('DELETE FROM results WHERE run=?', (run,))
+                    c.execute('DELETE FROM runs WHERE id=?', (run,))
                 elif self.path == '/api/remove':
                     require(type(data.get('id')) is int, 'Invalid model')
                     c.execute('DELETE FROM models WHERE id=?', (data['id'],))
