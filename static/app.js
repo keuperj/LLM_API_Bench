@@ -22,7 +22,7 @@ function tab(id) {
 }
 function troubleshooting(message){
   const code = message.match(/Provider HTTP (\d{3})\b/)?.[1];
-  const hint = {'400':'Check the model ID and support for streaming, max_tokens and stream_options.',
+  const hint = {'400':'Check model access and support for the requested token limit and streaming options.',
     '401':'Check the saved API key.', '403':'Check key permissions and model access.',
     '404':'Check the full chat-completions URL and model ID.', '429':'Check quota and rate limits.'}[code];
   return hint ? ` ${hint}` : '';

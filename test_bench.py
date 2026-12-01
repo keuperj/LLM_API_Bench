@@ -1,4 +1,5 @@
 import json
+import io
 import tempfile
 import threading
 import time
@@ -11,6 +12,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 import server
+import bench
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -48,6 +50,34 @@ def serve(handler):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_openai_request_uses_completion_limit(self):
+        messages = [{'role':'user','content':'test'}]
+        with patch('bench.build_opener') as opener:
+            opener.return_value.open.return_value = io.BytesIO(b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+            model = dict(name='gpt-5-mini',url='https://api.openai.com/v1/chat/completions',secret='test')
+            self.assertEqual(bench.stream(model, messages)[0], 'ok')
+            req = opener.return_value.open.call_args.args[0]
+            self.assertEqual(json.loads(req.data), dict(model='gpt-5-mini',messages=messages,stream=True,
+                             max_completion_tokens=512,reasoning_effort='minimal',stream_options={'include_usage':True}))
+
+    def test_stream_failures_remain_distinct_in_results(self):
+        model = dict(name='gpt-5-mini',url='https://api.openai.com/v1/chat/completions',secret='test')
+        cases = [('length', '', 'Token limit reached before any visible text'),
+                 ('stop', '', 'Stream completed without visible text'),
+                 ('content_filter', '', 'Provider filtered the response before any visible text'),
+                 (None, 'partial', 'Stream ended before a completion marker')]
+        for reason, content, expected in cases:
+            with self.subTest(reason=reason), patch('bench.build_opener') as opener:
+                event = dict(choices=[dict(finish_reason=reason,delta=dict(content=content))])
+                data = b'data: '+json.dumps(event).encode()+b'\n\n'
+                if reason:
+                    data += b'data: {"choices":[],"usage":{"completion_tokens":512}}\n\ndata: [DONE]\n\n'
+                opener.return_value.open.return_value = io.BytesIO(data)
+                result = bench.measure(model,'Chat',1)
+                self.assertEqual(result['errors'],[expected])
+                self.assertIsNone(result['ttft'])
+                self.assertEqual(result['ok'],0)
+
     def test_dashboard_to_provider_and_history(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(Provider) as provider, serve(server.Handler) as app:
             server.init()
@@ -70,6 +100,8 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(state['runs'][0]['status'],'Completed with errors')
             self.assertEqual(len(state['results']),12)
             self.assertEqual(len(provider.calls),12)
+            self.assertTrue(all(call.get('max_tokens')==512 and 'max_completion_tokens' not in call for call in provider.calls))
+            self.assertTrue(all('reasoning_effort' not in call for call in provider.calls))
             self.assertEqual(provider.calls[5]['messages'][3],dict(role='assistant',content='example answer'))
             self.assertEqual(len(provider.calls[5]['messages']),5)
             for row in state['results']:

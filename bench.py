@@ -4,6 +4,7 @@ import socket
 import ssl
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 
@@ -26,10 +27,15 @@ def stream(model, messages):
     if model['secret']:
         headers['Authorization'] = 'Bearer ' + model['secret']
     body = dict(model=model['name'], messages=messages, stream=True,
-                max_tokens=512, stream_options={'include_usage': True})
+                stream_options={'include_usage': True})
+    direct_openai = urlsplit(model['url']).hostname == 'api.openai.com'
+    body['max_completion_tokens' if direct_openai else 'max_tokens'] = 512
+    if direct_openai and model['name'] in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
+        body['reasoning_effort'] = 'minimal'
     req = Request(model['url'], json.dumps(body).encode(), headers)
     opener = build_opener(NoRedirect())
     pieces, size, tokens, first, finished = [], 0, None, None, False
+    finish_reason = None
     start = time.perf_counter()
     try:
         with opener.open(req, timeout=60) as response:
@@ -52,7 +58,9 @@ def stream(model, messages):
                 if type(count) is int and count > 0:
                     tokens = count
                 for choice in event.get('choices', []):
-                    finished |= choice.get('finish_reason') is not None
+                    if choice.get('finish_reason') is not None:
+                        finished = True
+                        finish_reason = choice['finish_reason']
                     text = choice.get('delta', {}).get('content')
                     if text:
                         if first is None:
@@ -63,15 +71,23 @@ def stream(model, messages):
                         pieces.append(text)
     except HTTPError as exc:
         raise ValueError(f'Provider HTTP {exc.code}') from None
-    if first is None or not finished:
-        raise ValueError('Incomplete stream or no text output')
+    if not finished:
+        raise ValueError('Stream ended before a completion marker')
+    if first is None:
+        if finish_reason == 'length':
+            raise ValueError('Token limit reached before any visible text')
+        if finish_reason == 'content_filter':
+            raise ValueError('Provider filtered the response before any visible text')
+        raise ValueError('Stream completed without visible text')
     return ''.join(pieces), first - start, time.perf_counter() - start, tokens
 
 
 def failure(exc):
     # Only emit known messages, never provider text or raw exception details.
     safe = {'Stream exceeded safety limits', 'Provider returned a stream error',
-            'Output too large', 'Incomplete stream or no text output'}
+            'Output too large', 'Stream ended before a completion marker',
+            'Token limit reached before any visible text', 'Stream completed without visible text',
+            'Provider filtered the response before any visible text'}
     msg = str(exc)
     if msg in safe or (msg.startswith('Provider HTTP ') and msg[14:].isdigit()):
         return msg
