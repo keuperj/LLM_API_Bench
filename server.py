@@ -145,6 +145,7 @@ class Handler(BaseHTTPRequestHandler):
                     runs=[dict(r) for r in c.execute('SELECT * FROM runs ORDER BY id DESC')],
                     results=[{**dict(r), **json.loads(r['metrics'])} for r in c.execute('SELECT * FROM results ORDER BY id DESC')]))
         files = {'/': ('index.html','text/html; charset=utf-8'), '/app.js': ('app.js','text/javascript'), '/style.css': ('style.css','text/css'), '/logo.svg': ('logo.svg','image/svg+xml')}
+        files.update({f'/{name}': (name, 'image/png') for name in ('bmftr.png', 'forschung-an-haw.png')})
         if self.path not in files:
             return self.reply({'error':'Not found'}, status=404)
         file, mime = files[self.path]

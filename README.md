@@ -1,3 +1,5 @@
+<a href="https://www.llameros.org/"><img src="static/logo.svg" alt="Llameros llama logo" width="96" height="96"></a>
+
 # Llameros API Bench
 
 A local web console for comparing streaming LLM APIs, part of [Llameros](https://www.llameros.org). Python 3.10+; no package installation, build step, chart CDN, or browser extension required.
@@ -9,6 +11,22 @@ python3 server.py
 Open `http://127.0.0.1:8765` (change with `--port`). Add each provider’s exact model ID, **full chat-completions endpoint URL**, and optional bearer key. Select models and workloads, set repetitions, review the projected API call count, and run. Calls may incur provider charges. Endpoints must accept OpenAI-compatible SSE chat completions with `stream_options.include_usage` and `max_tokens`; other protocols need an adapter.
 
 Chat exercises conversational planning; comprehension requires reasoning over a supplied dispatch; coding asks for a function and tests. Multi-agent coding chains a planner, implementer, and reviewer on the **same selected model**, passing the conversation forward. Generated code is never executed. This measures service performance, not answer quality.
+
+### Dashboard screenshots
+
+These screenshots show the running interface with **synthetic data**, not performance claims about real providers.
+
+**Run setup** — select endpoints and workloads before starting a benchmark.
+
+![Run setup showing two demo models, all four workloads, and the estimated API call count](docs/screenshots/run-setup.png)
+
+**Model comparison** — mean output tokens per second with sample standard deviations across repeated runs.
+
+![Grouped throughput bars for two demo models across chat, comprehension, coding, and multi-agent coding](docs/screenshots/comparison.png)
+
+**Model history** — track how each workload changes over time.
+
+![Historical throughput line chart for one demo model across four workloads](docs/screenshots/history.png)
 
 ### Reading results
 
@@ -31,3 +49,13 @@ The app binds only to loopback and is intended for one trusted local user. Run o
 `python3 -m unittest -v` runs an HTTP integration test with temporary SQLite storage and a local streaming fixture; no paid API or credentials needed. `node --check static/app.js` optionally checks browser script syntax.
 
 The dashboard uses the parent project's forest-green and lime palette and original llama logo. The upstream logo license is included in `static/LOGO-LICENSE.txt`.
+
+---
+
+[Llameros on GitHub](https://github.com/keuperj/Llameros) · [Part of the LLM-Praxis Research Project](https://www.llm-praxis.de/) · [Developed by Keuper-Labs](https://www.keuper-labs.org/)
+
+**Supported by**
+
+<img src="static/bmftr.png" alt="Federal Ministry of Research, Technology and Space" height="100"> <img src="static/forschung-an-haw.png" alt="Forschung an HAW" height="100">
+
+[Llameros · Manage locally. Share securely.](https://www.llameros.org/) · [MIT licensed (parent project)](https://github.com/keuperj/Llameros/blob/HEAD/LICENSE)
