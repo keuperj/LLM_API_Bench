@@ -188,13 +188,18 @@ function modelSummary(rows){
   }
   const models=[...groups.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.url.localeCompare(b.url));
   const panels=Object.entries(metricNames).map(([metric,title])=>{
-    const means=models.map(m=>{const {sum,n}=m.values[metric];return n?sum/n:null;});
-    const max=means.reduce((peak,v)=>Math.max(peak,v??0),0);
-    const bars=models.map((m,i)=>{
-      const mean=means[i],n=m.values[metric].n;
+    const ranked=models.map((m,i)=>{
+      const {sum,n}=m.values[metric];
+      return {m,i,n,mean:n?sum/n:null};
+    }).sort((a,b)=>{
+      if(!a.n||!b.n)return Number(!a.n)-Number(!b.n);
+      return metric==='ttft'?a.mean-b.mean:b.mean-a.mean;
+    });
+    const max=ranked.reduce((peak,{mean})=>Math.max(peak,mean??0),0);
+    const bars=ranked.map(({m,i,n,mean})=>{
       return `<div class="summary-column" title="${esc(m.name)} · ${title}: ${fmt(mean)} (n=${n})"><div class="summary-track"><b style="height:${max?100*(mean??0)/max:0}%;background:${colors[i%colors.length]}"></b></div><span class="summary-axis-name">${esc(m.name)}</span><strong>${fmt(mean)}</strong><span>n=${n}</span></div>`;
     }).join('');
-    return `<section><h4>${title}</h4><p class="hint">${metric==='ttft'?'Lower':'Higher'} is better · ${max?'Scale: 0 – '+fmt(max):'Baseline: 0'}</p><div class="summary-columns">${bars}</div></section>`;
+    return `<section><h4>${title}</h4><p class="hint">Best first · ${metric==='ttft'?'Lower':'Higher'} is better · ${max?'Scale: 0 – '+fmt(max):'Baseline: 0'}</p><div class="summary-columns">${bars}</div></section>`;
   }).join('');
   return `<section class="chart-card"><h3>Model summary</h3><p class="hint">One mean per model and metric across all workload and context-size measurements in the selected runs. Each metric has its own scale; n counts available measurements.</p><div class="summary-panels">${panels}</div></section>`;
 }

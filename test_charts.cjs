@@ -20,6 +20,15 @@ for(const markup of [context.modelSummary(aliases),context.comparisonCharts(alia
   assert.ok(markup.includes('Provider A') && markup.includes('Provider B'));
 }
 assert.equal(context.modelSummary([]),'');
+const ranked=context.modelSummary([
+  {benchmarkId:'C',ttft:1,tps:null,rpm:6},
+  {benchmarkId:'A',ttft:3,tps:10,rpm:null},
+  {benchmarkId:'B',ttft:3,tps:0,rpm:0},
+  {benchmarkId:'D',ttft:null,tps:5,rpm:10},
+]);
+assert.deepEqual(ranked.split('<h4>').slice(1).map(panel=>
+  [...panel.matchAll(/class="summary-axis-name">([^<]+)/g)].map(match=>match[1])
+),[['C','A','B','D'],['A','D','B','C'],['D','C','B','A']]);
 assert.equal((summary.match(/class="summary-column"/g)||[]).length,6);
 assert.equal((summary.match(/class="summary-axis-name">A<\/span>/g)||[]).length,6);
 assert.doesNotMatch(summary,/https?:\/\/|class="legend|>M\d+ ·/);
