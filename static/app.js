@@ -104,6 +104,10 @@ function updateSetupProgress(){
   const text=`Run #${run.id} · ${run.status} · ${done}/${run.total} model workloads finished (${Math.floor(100*done/run.total)}%)`;
   if($('setupStatus').textContent!==text)$('setupStatus').textContent=text;
 }
+function endpointActions(m){
+  const icons=[['edit','Edit','M3 21l5-1 13-13-4-4L4 16z M14 6l4 4'],['clone','Clone','M8 8h13v13H8z M5 16H3V3h13v2'],['remove','Delete','M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7']];
+  return icons.map(([action,label,path])=>`<button type="button" data-${action}="${m.id}" title="${label} endpoint" aria-label="${label} ${esc(modelLabel(m))}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="${path}"/></svg></button>`).join('');
+}
 async function refresh(){
   clearTimeout(timer);
   const next = await api('state');
@@ -114,7 +118,7 @@ async function refresh(){
   if(!state.runs.some(r=>r.id===+runFilter))runFilter='';
   $('inventory').textContent=state.models.length;
   $('archive').textContent=state.runs.length;
-  $('models').innerHTML=state.models.map(m=>`<div class="row"><label><input type="checkbox" data-model="${m.id}" ${selected.has(m.id)?'checked':''}><span>${esc(modelLabel(m))}<small class="sub">${esc(m.name)} · ${esc(m.url)}</small></span></label><button data-edit="${m.id}">Edit</button><button aria-label="Remove ${esc(modelLabel(m))}" data-remove="${m.id}">×</button></div>`).join('') || '<div class="empty">No model endpoints yet.<br>Add your first model to start benchmarking.</div>';
+  $('models').innerHTML=state.models.map(m=>`<div class="row"><label><input type="checkbox" data-model="${m.id}" ${selected.has(m.id)?'checked':''}><span>${esc(modelLabel(m))}<small class="sub">${esc(m.name)} · ${esc(m.url)}</small></span></label>${endpointActions(m)}</div>`).join('') || '<div class="empty">No model endpoints yet.<br>Add your first model to start benchmarking.</div>';
   $('cases').innerHTML=state.cases.map((c,i)=>`<label class="scenario"><input type="checkbox" data-case="${esc(c)}" ${workloads.has(c)?'checked':''}><span>${esc(c)}<b class="sub">${descriptions[i]}</b></span></label>`).join('');
   $('runFilter').innerHTML='<option value="">All benchmark times</option>'+state.runs.map(r=>`<option value="${r.id}">#${r.id} · ${stamp(r.started)} · ${esc(r.status)}</option>`).join('');
   $('runFilter').value=runFilter;
@@ -310,8 +314,23 @@ $('form').onsubmit=async e=>{
     $('modal').close(); await refresh();
   }catch(err){$('formError').textContent=err.message;}
 };
+$('cloneCancel').onclick=()=>$('cloneModal').close();
+$('cloneForm').onsubmit=async e=>{
+  e.preventDefault();
+  try{
+    await api('models/clone',{source:+$('cloneForm').dataset.source,benchmarkId:$('cloneId').value,name:$('cloneName').value});
+    $('cloneModal').close();await refresh();
+  }catch(err){$('cloneError').textContent=err.message;}
+};
 $('models').onclick=async e=>{
-  const d=e.target.dataset;
+  const d=e.target.closest('button')?.dataset;
+  if(!d)return;
+  if(d.clone){
+    const m=state.models.find(m=>m.id===+d.clone);
+    $('cloneForm').reset();$('cloneForm').dataset.source=m.id;$('cloneError').textContent='';
+    $('cloneSource').textContent=`Copy the URL, saved certificate and API key from ${modelLabel(m)}. The original endpoint will not change.`;
+    $('cloneModal').showModal();
+  }
   if(d.edit) editor(state.models.find(m=>m.id===+d.edit));
   if(d.remove && confirm('Remove this endpoint? Historical results will be kept.')){
     try{await api('remove',{id:+d.remove});await refresh();}catch(err){showError(err);}

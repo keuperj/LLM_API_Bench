@@ -106,6 +106,17 @@ class WorkflowTest(unittest.TestCase):
                     model=dict(c.execute('SELECT * FROM models').fetchone())
                 with urlopen(f'http://127.0.0.1:{app.server_port}/api/state') as r:
                     state=json.load(r); self.assertTrue(state['models'][0]['hasCert']); self.assertNotIn('BEGIN CERTIFICATE',json.dumps(state))
+                clone=dict(source=1,benchmarkId='Second endpoint',name='second')
+                def clone_request(payload):
+                    return Request(f'http://127.0.0.1:{app.server_port}/api/models/clone',json.dumps(payload).encode(),{'Content-Type':'application/json'})
+                with urlopen(clone_request(clone)) as r:self.assertEqual(json.load(r),{'ok':True})
+                for invalid in (clone,dict(clone,source=999),dict(clone,benchmarkId=''),dict(clone,name='')):
+                    with self.assertRaises(HTTPError) as err:urlopen(clone_request(invalid))
+                    self.assertEqual(err.exception.code,400)
+                with server.db() as c:
+                    copies=c.execute('SELECT m.*,i.benchmarkId FROM models m JOIN identities i ON i.model=m.id ORDER BY m.id').fetchall()
+                    self.assertEqual([(r['name'],r['benchmarkId']) for r in copies],[('first','first'),('second','Second endpoint')])
+                    self.assertEqual([(r['url'],r['trustedCert'],r['secret']) for r in copies],[(url,pem,'secret-value')]*2)
                 self.assertEqual(bench.measure(model,'Chat',1)['ok'],1)
                 # The same public certificate is not trusted globally, and still needs a matching SAN.
                 for other in (dict(model,trustedCert=''), dict(model,url=url.replace('localhost','127.0.0.1'))):

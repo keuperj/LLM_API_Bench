@@ -26,5 +26,10 @@
 <label>Benchmark ID<input id="benchmarkId" required maxlength="200" placeholder="e.g. Qwen · Provider A"></label><p class="hint">Unique chart label, fixed at creation. Not sent to the provider.</p>
 <label>Trusted TLS certificate (optional PEM file)<input id="certFile" type="file" accept=".pem,.crt,.cer,application/x-pem-file"></label><p class="hint">For private HTTPS servers: choose a verified server certificate or CA bundle, never a private key. Maximum 64 KiB.</p><label id="removeCertRow"><input type="checkbox" id="removeCert"> Remove saved certificate (otherwise kept unless replaced)</label>
 <label>Provider model name<input id="name" required maxlength="200" placeholder="Exact name expected by the API"></label><label>REST API URL<input id="url" required type="url" placeholder="https://provider.example/v1/chat/completions"></label><label>API key<input id="key" type="password" autocomplete="off" placeholder="Optional bearer key"></label><label id="retainRow"><input type="checkbox" id="retain"> Keep existing key</label><p class="hint">Credentials are stored in the local database, not in browser storage.</p><p id="formError" role="alert"></p><div class="actions"><button type="button" id="cancel">Cancel</button><button class="primary">Save model</button></div></form></dialog>
+<dialog id="cloneModal" aria-labelledby="cloneTitle"><form id="cloneForm"><small>ENDPOINT CONFIGURATION</small><h2 id="cloneTitle">Clone model</h2>
+<p id="cloneSource" class="hint"></p>
+<label>New benchmark ID<input id="cloneId" required maxlength="200" autofocus></label>
+<label>Provider model name<input id="cloneName" required maxlength="200" placeholder="Exact name expected by the API"></label>
+<p id="cloneError" role="alert"></p><div class="actions"><button type="button" id="cloneCancel">Cancel</button><button class="primary">Create model</button></div></form></dialog>
 <section id="printReport" aria-label="API Bench printable report"></section>
 </body></html>
