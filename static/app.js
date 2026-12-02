@@ -105,7 +105,7 @@ async function refresh(){
   if(!state.runs.some(r=>r.id===+runFilter))runFilter='';
   $('inventory').textContent=state.models.length;
   $('archive').textContent=state.runs.length;
-  $('models').innerHTML=state.models.map(m=>`<div class="row"><label><input type="checkbox" data-model="${m.id}" ${selected.has(m.id)?'checked':''}><span>${esc(m.name)}<small class="sub">${esc(m.url)}</small></span></label><button data-edit="${m.id}">Edit</button><button aria-label="Remove ${esc(m.name)}" data-remove="${m.id}">×</button></div>`).join('') || '<div class="empty">No model endpoints yet.<br>Add your first model to start benchmarking.</div>';
+  $('models').innerHTML=state.models.map(m=>`<div class="row"><label><input type="checkbox" data-model="${m.id}" ${selected.has(m.id)?'checked':''}><span>${esc(modelLabel(m))}<small class="sub">${esc(m.name)} · ${esc(m.url)}</small></span></label><button data-edit="${m.id}">Edit</button><button aria-label="Remove ${esc(modelLabel(m))}" data-remove="${m.id}">×</button></div>`).join('') || '<div class="empty">No model endpoints yet.<br>Add your first model to start benchmarking.</div>';
   $('cases').innerHTML=state.cases.map((c,i)=>`<label class="scenario"><input type="checkbox" data-case="${esc(c)}" ${workloads.has(c)?'checked':''}><span>${esc(c)}<b class="sub">${descriptions[i]}</b></span></label>`).join('');
   $('runFilter').innerHTML='<option value="">All benchmark times</option>'+state.runs.map(r=>`<option value="${r.id}">#${r.id} · ${stamp(r.started)} · ${esc(r.status)}</option>`).join('');
   $('runFilter').value=runFilter;
@@ -115,7 +115,7 @@ async function refresh(){
   if(!$('logs').hidden)loadLog();
   const previousModel=$('historyModel').value;
   const models=new Map(state.results.map(r=>[modelKey(r),r]));
-  $('historyModel').innerHTML=[...models].map(([key,r])=>`<option value="${esc(key)}">${esc(r.name)} · ${esc(r.url)}</option>`).join('');
+  $('historyModel').innerHTML=[...models].map(([key,r])=>`<option value="${esc(key)}">${esc(modelLabel(r))}</option>`).join('');
   if(models.has(previousModel))$('historyModel').value=previousModel;
   updateCost(); updateSetupProgress(); plot();
   if(state.runs.some(activeRun)) timer=setTimeout(()=>refresh().catch(showError),state.runs.some(r=>r.status==='Running')?1100:5000);
@@ -134,7 +134,7 @@ function plot(){
     grouped.get(row.run).push(row);
   }
   const runs=state.runs.filter(r=>!runFilter || r.id===+runFilter);
-  $('table').innerHTML=runs.length?'<table><thead><tr><th>STARTED (LOCAL)</th><th>MODEL / CASE</th><th>TTFT (ms)</th><th>TOK/S</th><th>REQ/MIN</th><th>CALLS OK</th></tr></thead>'+runs.map(r=>`<tbody><tr><th colspan="5" scope="rowgroup">Run #${r.id} · ${stamp(r.started)} · ${esc(r.status)}</th><td><button data-delete-run="${r.id}" aria-label="Delete run #${r.id}" ${r.status==='Running'?'disabled':''}>Delete run</button></td></tr>`+(grouped.get(r.id)||[]).map(row=>`<tr><td>${stamp(row.started)}</td><td title="${esc(row.url)}">${esc(row.name)}<br>${esc(row.case)} · ${esc(row.contextSize||'Short')}${row.initialChars?`<br>${fmt(row.initialChars)} input chars (first prompt)`:''}</td><td>${fmt(row.ttft)}</td><td>${fmt(row.tps)}</td><td>${fmt(row.rpm)}</td><td>${row.ok}/${row.attempts}<br>${esc([...new Set(row.errors)].join('; '))}</td></tr>`).join('')+'</tbody>').join('')+'</table>':'No saved runs.';
+  $('table').innerHTML=runs.length?'<table><thead><tr><th>STARTED (LOCAL)</th><th>MODEL / CASE</th><th>TTFT (ms)</th><th>TOK/S</th><th>REQ/MIN</th><th>CALLS OK</th></tr></thead>'+runs.map(r=>`<tbody><tr><th colspan="5" scope="rowgroup">Run #${r.id} · ${stamp(r.started)} · ${esc(r.status)}</th><td><button data-delete-run="${r.id}" aria-label="Delete run #${r.id}" ${r.status==='Running'?'disabled':''}>Delete run</button></td></tr>`+(grouped.get(r.id)||[]).map(row=>`<tr><td>${stamp(row.started)}</td><td title="${esc(row.url)}">${esc(modelLabel(row))}<br>${esc(row.case)} · ${esc(row.contextSize||'Short')}${row.initialChars?`<br>${fmt(row.initialChars)} input chars (first prompt)`:''}</td><td>${fmt(row.ttft)}</td><td>${fmt(row.tps)}</td><td>${fmt(row.rpm)}</td><td>${row.ok}/${row.attempts}<br>${esc([...new Set(row.errors)].join('; '))}</td></tr>`).join('')+'</tbody>').join('')+'</table>':'No saved runs.';
 }
 $('table').onclick=async e=>{
   const button=e.target.closest('button[data-delete-run]');
@@ -151,7 +151,8 @@ $('table').onclick=async e=>{
 };
 const metricNames={ttft:'Time to first token (ms)',tps:'Output tokens / second',rpm:'Requests / minute'};
 const colors=['#bcf48c','#83bfff','#ffbc86','#df9df2','#f8df76','#75ddd4','#ff989b','#a2a3ff','#e1b99c','#c3ced1'];
-const modelKey=r=>JSON.stringify([r.name,r.url]);
+const modelLabel=r=>r.benchmarkId??r.name;
+const modelKey=r=>r.benchmarkId??JSON.stringify([r.name,r.url]);
 
 function stats(values){
   const n=values.length;
@@ -165,7 +166,7 @@ function modelSummary(rows){
   const groups=new Map();
   for(const row of rows){
     const key=modelKey(row);
-    if(!groups.has(key))groups.set(key,{name:row.name,url:row.url,values:{}});
+    if(!groups.has(key))groups.set(key,{name:modelLabel(row),url:row.url,values:{}});
     const values=groups.get(key).values;
     for(const metric of Object.keys(metricNames)){
       if(!values[metric])values[metric]={sum:0,n:0};
@@ -189,7 +190,7 @@ function comparisonCharts(rows,cases){
   const groups=new Map();
   for(const row of rows){
     const key=modelKey(row);
-    if(!groups.has(key))groups.set(key,{name:row.name,url:row.url,cases:new Map()});
+    if(!groups.has(key))groups.set(key,{name:modelLabel(row),url:row.url,cases:new Map()});
     const workloads=groups.get(key).cases;
     if(!workloads.has(row.case))workloads.set(row.case,[]);
     workloads.get(row.case).push(row);
@@ -264,7 +265,7 @@ function reportMarkup(snapshot,filter){
     if(!histories.has(key))histories.set(key,[]);
     histories.get(key).push(row);
   }
-  const history=[...histories.values()].map(group=>`<section class="report-history"><h2>Model history: ${esc(group[0].name)}</h2><p>${esc(group[0].url)} · All saved runs</p>${Object.keys(metricNames).map(metric=>historyMarkup(group,snapshot.cases,metric)).join('')}</section>`).join('');
+  const history=[...histories.values()].map(group=>`<section class="report-history"><h2>Model history: ${esc(modelLabel(group[0]))}</h2><p>${esc(group[0].url)} · All saved runs</p>${Object.keys(metricNames).map(metric=>historyMarkup(group,snapshot.cases,metric)).join('')}</section>`).join('');
   return `<div class="report-brand"><img src="/logo.svg" width="64" height="64" alt="Llameros logo"><div>Llameros<h1>API Bench</h1></div></div><h2>Performance comparison</h2><p>Generated ${esc(stamp(Date.now()))} (local time) · ${filter?'Run #'+esc(filter):'All benchmark times'} · ${rows.length} workload measurements.</p>${rows.length?modelSummary(rows)+comparisonCharts(rows,snapshot.cases):'<p>No measurements in the selected run.</p>'}${history}`;
 }
 $('pdfReport').onclick=async()=>{
@@ -280,16 +281,23 @@ function editor(m){
   editing=m; $('form').reset(); $('formError').textContent='';
   $('formTitle').textContent=m?'Edit model':'Add model';
   $('name').value=m?.name||''; $('url').value=m?.url||'';
+  $('benchmarkId').value=m?modelLabel(m):''; $('benchmarkId').readOnly=!!m;
+  $('removeCertRow').hidden=!m?.hasCert; $('certFile').disabled=false;
   $('retainRow').hidden=!m?.hasKey; $('retain').checked=!!m?.hasKey; $('key').disabled=$('retain').checked;
   $('modal').showModal();
 }
 $('retain').onchange=()=>{$('key').disabled=$('retain').checked;};
+$('removeCert').onchange=()=>{$('certFile').disabled=$('removeCert').checked;};
 $('add').onclick=()=>editor(null); $('cancel').onclick=()=>$('modal').close();
 $('modal').onclose=()=>{$('key').value='';};
 $('form').onsubmit=async e=>{
   e.preventDefault();
   try{
-    await api('models',{id:editing?.id,name:$('name').value,url:$('url').value,key:$('key').value,keepKey:$('retain').checked});
+    const file=$('certFile').files[0], remove=$('removeCert').checked;
+    if(!remove && file && (!file.size || file.size>65536))throw Error('Choose a nonempty PEM file up to 64 KiB.');
+    const model={id:editing?.id,benchmarkId:$('benchmarkId').value,name:$('name').value,url:$('url').value,key:$('key').value,keepKey:$('retain').checked};
+    if(remove)model.trustedCert='';else if(file)model.trustedCert=await file.text();
+    await api('models',model);
     $('modal').close(); await refresh();
   }catch(err){$('formError').textContent=err.message;}
 };

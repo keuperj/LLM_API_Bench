@@ -15,6 +15,10 @@ const rows=[10,20,null,30].map((v,i)=>({name:'A',url:'https://a',case:i===2?'Cod
 rows.push({...rows[0],url:'https://b',tps:8});
 const charts=context.comparisonCharts(rows,cases);
 const summary=context.modelSummary(rows);
+const aliases=['Provider A','Provider B'].map(benchmarkId=>({...rows[0],benchmarkId}));
+for(const markup of [context.modelSummary(aliases),context.comparisonCharts(aliases,cases),context.reportMarkup({results:aliases,cases},'')]){
+  assert.ok(markup.includes('Provider A') && markup.includes('Provider B'));
+}
 assert.equal(context.modelSummary([]),'');
 assert.equal((summary.match(/class="summary-column"/g)||[]).length,6);
 assert.equal((summary.match(/class="summary-axis-name">A<\/span>/g)||[]).length,6);

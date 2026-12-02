@@ -5,7 +5,7 @@ import ssl
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import build_opener, HTTPRedirectHandler, Request
+from urllib.request import build_opener, HTTPRedirectHandler, HTTPSHandler, Request
 
 
 TASK = 'Implement a Python function that merges overlapping integer intervals. Include tests for empty input and touching endpoints.'
@@ -63,7 +63,12 @@ def stream(model, messages):
     if direct_openai and model['name'] in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
         body['reasoning_effort'] = 'minimal'
     req = Request(model['url'], json.dumps(body).encode(), headers)
-    opener = build_opener(NoRedirect())
+    handlers = [NoRedirect()]
+    if model.get('trustedCert'):
+        context = ssl.create_default_context()
+        context.load_verify_locations(cadata=model['trustedCert'])
+        handlers.append(HTTPSHandler(context=context))
+    opener = build_opener(*handlers)
     pieces, size, tokens, first, finished = [], 0, None, None, False
     finish_reason = None
     start = time.perf_counter()

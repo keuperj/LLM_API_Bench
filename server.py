@@ -4,6 +4,7 @@ import json
 import os
 import random
 import sqlite3
+import ssl
 import threading
 import time
 import uuid
@@ -52,9 +53,25 @@ def init():
         CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY,started TEXT,status TEXT,total INTEGER,repeats INTEGER);
         CREATE TABLE IF NOT EXISTS results(id INTEGER PRIMARY KEY,run INTEGER,model INTEGER,name TEXT,url TEXT,started TEXT,metrics TEXT);
         CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,run INTEGER,at TEXT,level TEXT,context TEXT,message TEXT);
+        CREATE TABLE IF NOT EXISTS identities(model INTEGER PRIMARY KEY,benchmarkId TEXT NOT NULL UNIQUE COLLATE NOCASE);
         CREATE TABLE IF NOT EXISTS slots(run INTEGER PRIMARY KEY,batch TEXT,position INTEGER,planned TEXT,deadline TEXT);
         CREATE INDEX IF NOT EXISTS events_by_run ON events(run,id);''')
+        if 'trustedCert' not in {r['name'] for r in c.execute('PRAGMA table_info(models)')}:
+            c.execute("ALTER TABLE models ADD COLUMN trustedCert TEXT NOT NULL DEFAULT ''")
         c.execute("UPDATE runs SET status='Interrupted' WHERE status IN ('Running','Scheduled')")
+        # Existing configurations get first choice; also backfill deleted models with saved results.
+        legacy = list(c.execute('SELECT id,name FROM models WHERE id NOT IN (SELECT model FROM identities) ORDER BY id'))
+        legacy += list(c.execute('''SELECT model,name FROM results WHERE id IN (SELECT MAX(id) FROM results GROUP BY model)
+            AND model NOT IN (SELECT id FROM models UNION SELECT model FROM identities) ORDER BY model'''))
+        reserved = {name.casefold() for _,name in legacy}
+        used = {r[0].casefold() for r in c.execute('SELECT benchmarkId FROM identities')}
+        for model,name in legacy:
+            label,number = name,2
+            while label.casefold() in used or (number > 2 and label.casefold() in reserved):
+                label = f'{name} ({number})'
+                number += 1
+            c.execute('INSERT INTO identities VALUES(?,?)',(model,label))
+            used.add(label.casefold())
 
 
 def worker(run, models, cases, repeats):
@@ -70,7 +87,7 @@ def worker(run, models, cases, repeats):
         for model in models:
             for case, size in cases:
                 started = now()
-                context = f"{model['name']} · {case} · {size}"
+                context = f"{model['benchmarkId']} · {case} · {size}"
                 report('INFO', 'Starting workload.')
                 result = measure(model, case, repeats, report, size)
                 if result['errors']:
@@ -91,6 +108,24 @@ def require(test, message):
         raise ValueError(message)
 
 
+def validate_cert(pem):
+    require(isinstance(pem,str) and len(pem)<=65536 and (not pem or pem.isascii()), 'Use a PEM certificate file up to 64 KiB')
+    if not pem:
+        return
+    begin,end = '-----BEGIN CERTIFICATE-----','-----END CERTIFICATE-----'
+    blocks = pem.strip().split(end)
+    require(len(blocks)>1 and not blocks[-1], 'Expected only PEM certificates, not private keys or other data')
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    for block in blocks[:-1]:
+        lines = block.strip().splitlines()
+        require(len(lines)>1 and lines[0]==begin and all(line and not line.startswith('-') for line in lines[1:]),
+                'Expected only PEM certificates, not private keys or other data')
+        try:
+            ctx.load_verify_locations(cadata='\n'.join(lines+[end]))
+        except (ssl.SSLError, ValueError):
+            raise ValueError('Invalid PEM certificate') from None
+
+
 def save(c, data):
     name, url, key = [data.get(k, '') for k in ('name', 'url', 'key')]
     require(all(isinstance(x, str) and x.isprintable() for x in (name, url)) and
@@ -100,11 +135,29 @@ def save(c, data):
     require(0 < len(name) <= 200 and len(url) <= 2048 and len(key) <= 4096 and u.hostname and
             not (u.username or u.password or u.query or u.fragment) and (u.scheme == 'https' or
             u.scheme == 'http' and u.hostname in ('localhost', '127.0.0.1', '::1')), 'Use an HTTPS endpoint without embedded credentials (HTTP is allowed on localhost).')
+    pem = data.get('trustedCert', '')
+    validate_cert(pem)
+    require(not pem or u.scheme=='https', 'Trusted certificates require an HTTPS endpoint')
     if data.get('id'):
-        require(c.execute('UPDATE models SET name=?, url=?, secret=CASE WHEN ? THEN secret ELSE ? END WHERE id=?',
-                          (name, url, data.get('keepKey') is True, key, data['id'])).rowcount, 'Unknown model')
+        if 'trustedCert' not in data:
+            existing = c.execute('SELECT url,trustedCert FROM models WHERE id=?',(data['id'],)).fetchone()
+            if existing and existing['trustedCert']:
+                old = urlsplit(existing['url'])
+                require((old.scheme,old.netloc)==(u.scheme,u.netloc), 'Remove or reselect the certificate when changing endpoint host or port')
+                pem = existing['trustedCert']
+        if 'benchmarkId' in data:
+            require(c.execute('SELECT 1 FROM identities WHERE model=? AND benchmarkId=? COLLATE BINARY',
+                              (data['id'], data['benchmarkId'])).fetchone(), 'Benchmark ID cannot be changed after creation')
+        require(c.execute('UPDATE models SET name=?, url=?, trustedCert=?, secret=CASE WHEN ? THEN secret ELSE ? END WHERE id=?',
+                          (name, url, pem, data.get('keepKey') is True, key, data['id'])).rowcount, 'Unknown model')
     else:
-        c.execute('INSERT INTO models(name,url,secret) VALUES(?,?,?)', (name, url, key))
+        label = data.get('benchmarkId',name)
+        require(isinstance(label,str) and label.isprintable() and 0<len(label.strip())<=200, 'Enter a benchmark ID (1–200 characters)')
+        model = c.execute('INSERT INTO models(name,url,secret,trustedCert) VALUES(?,?,?,?)', (name, url, key, pem)).lastrowid
+        try:
+            c.execute('INSERT INTO identities VALUES(?,?)',(model,label.strip()))
+        except sqlite3.IntegrityError:
+            raise ValueError('Benchmark ID already in use; choose a different ID') from None
 
 
 def scheduled_worker(batch, slots, deadline, models, variants):
@@ -139,7 +192,7 @@ def launch(data):
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             require(not c.execute("SELECT 1 FROM runs WHERE status IN ('Running','Scheduled')").fetchone(), 'A benchmark is already running or scheduled')
-            models = [dict(r) for r in c.execute('SELECT * FROM models') if r['id'] in ids]
+            models = [dict(r) for r in c.execute('SELECT m.*,i.benchmarkId FROM models m JOIN identities i ON i.model=m.id') if r['id'] in ids]
             require(len(models) == len(ids), 'Unknown model')
             insert = 'INSERT INTO runs(started,status,total,repeats) VALUES(?,?,?,?)'
             total = len(models)*len(variants)
@@ -199,9 +252,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply([dict(event) for event in events])
         if self.path == '/api/state':
             with db() as c:
-                return self.reply(dict(cases=list(CASES), models=[dict(r) for r in c.execute('SELECT id,name,url,secret != \'\' AS hasKey FROM models')],
+                return self.reply(dict(cases=list(CASES), models=[dict(r) for r in c.execute("SELECT id,name,url,benchmarkId,secret != '' AS hasKey,trustedCert != '' AS hasCert FROM models JOIN identities ON model=id")],
                     runs=[dict(r) for r in c.execute('SELECT runs.*,batch,position,planned,deadline FROM runs LEFT JOIN slots ON slots.run=runs.id ORDER BY runs.id DESC')],
-                    results=[{**dict(r), 'contextSize':'Short', **json.loads(r['metrics'])} for r in c.execute('SELECT * FROM results ORDER BY id DESC')]))
+                    results=[{**dict(r), 'contextSize':'Short', **json.loads(r['metrics'])} for r in c.execute('SELECT r.*,i.benchmarkId FROM results r JOIN identities i ON i.model=r.model ORDER BY r.id DESC')]))
         files = {'/': ('index.html','text/html; charset=utf-8'), '/app.js': ('app.js','text/javascript'), '/style.css': ('style.css','text/css'), '/logo.svg': ('logo.svg','image/svg+xml')}
         files.update({f'/{name}': (name, 'image/png') for name in ('bmftr.png', 'forschung-an-haw.png')})
         if self.path not in files:
@@ -214,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'error':'Local JSON requests only'}, status=403)
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            require(0 < length <= 32768, 'Invalid request size')
+            require(0 < length <= (131072 if self.path=='/api/models' else 32768), 'Invalid request size')
             data = json.loads(self.rfile.read(length))
             require(isinstance(data, dict), 'Expected JSON object')
             if self.path == '/api/runs':

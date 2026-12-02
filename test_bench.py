@@ -1,5 +1,8 @@
 import json
 import io
+import shutil
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -37,8 +40,10 @@ class Provider(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def serve(handler):
+def serve(handler, tls=None):
     with ThreadingHTTPServer(('127.0.0.1',0), handler) as http:
+        if tls:
+            http.socket = tls.wrap_socket(http.socket, server_side=True)
         http.calls = []
         thread = threading.Thread(target=http.serve_forever)
         thread.start()
@@ -50,6 +55,60 @@ def serve(handler):
 
 
 class WorkflowTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL CLI needed for temporary HTTPS fixture')
+    def test_scoped_tls_certificate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'):
+            server.init()
+            key,cert=(Path(tmp)/filename for filename in ('key.pem','server.pem'))
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1',
+                            '-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost',
+                            '-keyout',str(key),'-out',str(cert)],capture_output=True,check=True)
+            pem=cert.read_text()
+            tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(cert,key)
+            with serve(Provider,tls) as provider, serve(server.Handler) as app:
+                url=f'https://localhost:{provider.server_port}/chat'
+                data=dict(name='first',url=url,key='secret-value',trustedCert=pem)
+                with server.db() as c:
+                    server.save(c,data)
+                    server.save(c,dict(id=1,name='first',url=url,keepKey=True))
+                    model=dict(c.execute('SELECT * FROM models').fetchone())
+                with urlopen(f'http://127.0.0.1:{app.server_port}/api/state') as r:
+                    state=json.load(r); self.assertTrue(state['models'][0]['hasCert']); self.assertNotIn('BEGIN CERTIFICATE',json.dumps(state))
+                self.assertEqual(bench.measure(model,'Chat',1)['ok'],1)
+                # The same public certificate is not trusted globally, and still needs a matching SAN.
+                for other in (dict(model,trustedCert=''), dict(model,url=url.replace('localhost','127.0.0.1'))):
+                    self.assertIn('TLS certificate verification failed',bench.measure(other,'Chat',1)['errors'][0])
+                for invalid in (pem+key.read_text(), 'not a PEM', 'a'*65537):
+                    with self.assertRaises(ValueError), server.db() as c:
+                        server.save(c,dict(data,id=1,trustedCert=invalid))
+                with self.assertRaises(ValueError), server.db() as c:
+                    server.save(c,dict(data,id=1,url=url.replace('https:', 'http:')))
+                with server.db() as c:
+                    server.save(c,dict(data,id=1,trustedCert=''))
+                    self.assertEqual(c.execute('SELECT trustedCert FROM models').fetchone()[0],'')
+
+    def test_model_identities(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(Provider) as provider:
+            server.init()
+            url=f'http://127.0.0.1:{provider.server_port}/chat'
+            with server.db() as c:
+                # Legacy rows, including a removed endpoint with historical measurements.
+                c.executemany('INSERT INTO models(name,url,secret) VALUES(?,?,?)', [('first',url,'secret-value')]*2)
+                c.execute("INSERT INTO results(model,name,metrics) VALUES(3,'archived','{}')")
+                c.execute("UPDATE sqlite_sequence SET seq=3 WHERE name='models'")
+            server.init();server.init()
+            with server.db() as c:
+                self.assertEqual([r[0] for r in c.execute('SELECT benchmarkId FROM identities ORDER BY model')],['first','first (2)','archived'])
+                server.save(c,dict(name='first',benchmarkId='Another provider',url=url,key='secret-value'))
+            with self.assertRaisesRegex(ValueError,'already in use'), server.db() as c:
+                server.save(c,dict(name='first',benchmarkId='  FIRST ',url=url))
+            with server.db() as c:
+                self.assertEqual(c.execute('SELECT COUNT(*) FROM models').fetchone()[0],3)
+                model=dict(c.execute('SELECT m.*,i.benchmarkId FROM models m JOIN identities i ON i.model=m.id WHERE m.id=4').fetchone())
+            bench.measure(model,'Chat',1)
+            self.assertEqual(provider.calls[0]['model'],'first')
+            self.assertNotIn('benchmarkId',provider.calls[0])
+
     def test_schedule_reservation_and_execution(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(Provider) as provider:
             server.init()

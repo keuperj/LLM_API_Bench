@@ -14,7 +14,14 @@ Chat exercises conversational planning; comprehension requires reasoning over a 
 
 Direct OpenAI `gpt-5-mini` requests use minimal reasoning effort so the 512-token completion budget is less likely to be spent before visible text arrives. TTFT still measures the first visible text, not reasoning or metadata. The Log distinguishes a token limit reached without text from a stream that ended prematurely.
 
+### Model identity
+
+For a **Llameros or other self-signed HTTPS endpoint**, open **Add/Edit model → Trusted TLS certificate** and select the public server certificate or its issuing CA bundle in PEM format (up to 64 KiB). Obtain it from the server administrator or verify its fingerprint independently before trusting it. Use a URL whose hostname or IP matches the certificate. No private key or client certificate is needed. The upload is saved locally and supplements system trust only for requests made with this model configuration; TLS and hostname checks remain enabled. Leave the file blank on edit to keep it, upload another to replace it, or select **Remove saved certificate** to revert to system trust.
+
+Choose a unique **Benchmark ID** when adding a model. For example, two configurations can both send `qwen3` as the **Provider model name** but appear as `Qwen · Provider A` and `Qwen · Provider B` throughout the charts and PDF report. The ID stays fixed, including after deletion, so another configuration cannot claim its history. Existing configurations and archived results automatically receive the model name as their ID; a numeric suffix disambiguates duplicates.
+
 ### Scheduled benchmarks
+
 
 **Schedule Benchmark** uses the same models, workloads, context sizes and call budget as **Run benchmark**, but spreads the selected repetitions over **Window (hours)** (0.001–168 hours). For example, 4 repetitions over 2 hours schedules one full suite at a random time in each half-hour interval. Each repetition is saved as a separate timestamped run. The server reserves the benchmark slot from scheduling until the last repetition finishes; the progress bar shows completed workloads and the next start even after a page refresh. You may close the tab, but keep the server running. Restarting interrupts pending repetitions rather than replaying paid requests. If a repetition overruns the next target, that run starts as soon as possible within the window; starts that miss the window are marked **Missed**. An already-running suite can finish after the window ends.
 
