@@ -59,7 +59,8 @@ def stream(model, messages, *, output_limit=512):
     body = dict(model=model['name'], messages=messages, stream=True,
                 stream_options={'include_usage': True})
     direct_openai = urlsplit(model['url']).hostname == 'api.openai.com'
-    body['max_completion_tokens' if direct_openai else 'max_tokens'] = output_limit
+    if output_limit is not None:
+        body['max_completion_tokens' if direct_openai else 'max_tokens'] = output_limit
     if direct_openai and model['name'] in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
         body['reasoning_effort'] = 'minimal'
     req = Request(model['url'], json.dumps(body).encode(), headers)
@@ -140,7 +141,7 @@ def failure(exc):
 
 def measure(model, case, repeats, report=None, size='Short'):
     prompts = workload_prompts(case, size)
-    output_limit = 2048 if case in ('Coding', 'Multi-Agent Coding') else 512
+    output_limit = None if case in ('Coding', 'Multi-Agent Coding') else 512
     latencies, errors = [], []
     known_time = token_count = attempts = 0
     start = time.perf_counter()

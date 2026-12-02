@@ -184,8 +184,12 @@ class WorkflowTest(unittest.TestCase):
                     self.assertNotEqual(case,'Chat')
                     self.assertTrue(bench.CONTEXT_SIZES[size]<=len(prompts[0])<bench.CONTEXT_SIZES[size]+500)
                 for stage,call in enumerate(provider.calls[offset:offset+n]):
-                    expected_limit = 2048 if case in ('Coding','Multi-Agent Coding') else 512
-                    self.assertEqual(call['max_tokens'],expected_limit)
+                    expected_limit = None if case in ('Coding','Multi-Agent Coding') else 512
+                    if expected_limit is None:
+                        self.assertNotIn('max_tokens',call)
+                    else:
+                        self.assertEqual(call['max_tokens'],expected_limit)
+                    self.assertNotIn('max_completion_tokens',call)
                     self.assertEqual(row['outputLimit'],expected_limit)
                     self.assertEqual(call['messages'][0]['content'],prompts[0])
                     self.assertEqual(len(call['messages']),2*stage+1)
@@ -208,7 +212,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(len(calls),4)
             for call in calls:
                 body=json.loads(call.args[0].data)
-                self.assertEqual(body['max_completion_tokens'],2048)
+                self.assertNotIn('max_completion_tokens',body)
                 self.assertNotIn('max_tokens',body)
 
     def test_stream_failures_remain_distinct_in_results(self):
@@ -251,7 +255,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(state['runs'][0]['status'],'Completed with errors')
             self.assertEqual(len(state['results']),12)
             self.assertEqual(len(provider.calls),12)
-            self.assertEqual([call['max_tokens'] for call in provider.calls],[512,512,2048,2048,2048,2048]*2)
+            self.assertEqual([call.get('max_tokens') for call in provider.calls],[512,512,None,None,None,None]*2)
             self.assertTrue(all('max_completion_tokens' not in call for call in provider.calls))
             self.assertTrue(all('reasoning_effort' not in call for call in provider.calls))
             self.assertEqual(provider.calls[5]['messages'][3],dict(role='assistant',content='example answer'))
