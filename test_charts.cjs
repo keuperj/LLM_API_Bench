@@ -90,6 +90,15 @@ for(const status of ['Complete','Completed with errors']){
   assert.equal(element('setupBar').value,2);
 }
 console.log('Run setup progress checks passed.');
+element('hours').validity=element('repeats').validity={valid:true};
+for(const [batch,status,label,button] of [[null,'Running','Stop benchmark','run'],['sched','Scheduled','Stop schedule','schedule'],['sched','Running','Stop schedule','schedule']]){
+  context.fixture.runs=[{batch,status}];context.updateCost();
+  assert.equal(element(button).textContent,label);
+  assert.equal(element(button).disabled,false);
+  assert.equal(element(button==='run'?'schedule':'run').disabled,true);
+  context.fixture.runs[0].status='Stopping';context.updateCost();
+  assert.equal(element(button).textContent,'Stopping…');assert.equal(element(button).disabled,true);
+}
 const slot={batch:'fixture',planned:'2026-03-01T10:00:00Z',deadline:'2026-03-01T12:00:00Z',total:1};
 context.fixture.runs=[{...slot,id:101,position:2,status:'Scheduled'},{...slot,id:100,position:1,status:'Complete'}];
 context.fixture.results=[{run:100}];

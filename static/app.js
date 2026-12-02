@@ -7,7 +7,7 @@ const descriptions = ['A conversational planning request','Read a dispatch and r
 let state, editing, timer, selected = new Set(), workloads = new Set(), runFilter = '', submitting = false;
 let logRequest = 0;
 let trackedRun = null;
-const activeRun=r=>r.status==='Running'||r.status==='Scheduled';
+const activeRun=r=>['Running','Scheduled','Stopping'].includes(r.status);
 const sizes = new Set(['Short']);
 const sizeOrder = ['Short','Medium','Long'];
 function estimatedCalls(cases, count){
@@ -69,8 +69,17 @@ function updateCost(){
   $('contextSizes').disabled=!needsSize;
   const n = selected.size * estimatedCalls(workloads,sizes.size) * Number($('repeats').value);
   $('cost').textContent = `Up to ${n} API call${n===1?'':'s'} · Provider charges may apply.`;
-  $('run').disabled = submitting || !n || (needsSize && !sizes.size) || !$('repeats').validity.valid || state.runs.some(activeRun);
-  $('schedule').disabled=$('run').disabled || !$('hours').validity.valid;
+  const active=state.runs.find(activeRun);
+  const stopping=active?.status==='Stopping';
+  $('run').textContent=stopping?'Stopping…':active&&!active.batch?'Stop benchmark':'Run benchmark →';
+  $('schedule').textContent=stopping&&active.batch?'Stopping…':active?.batch?'Stop schedule':'Schedule Benchmark';
+  if(active){
+    $('run').disabled=submitting||stopping||!!active.batch;
+    $('schedule').disabled=submitting||stopping||!active.batch;
+  }else{
+    $('run').disabled=submitting||!n||(needsSize&&!sizes.size)||!$('repeats').validity.valid;
+    $('schedule').disabled=$('run').disabled||!$('hours').validity.valid;
+  }
 }
 function updateSetupProgress(){
   const run=state.runs.find(activeRun) || state.runs.find(r=>r.id===trackedRun);
@@ -82,7 +91,7 @@ function updateSetupProgress(){
     const current=slots.find(activeRun),ids=new Set(slots.map(r=>r.id));
     const total=slots.reduce((n,r)=>n+r.total,0), done=state.results.filter(r=>ids.has(r.run)).length;
     $('setupBar').max=total;$('setupBar').value=done;
-    const phase=current?(current.status==='Scheduled'?`Waiting · next start ${stamp(current.planned)}`:`Running #${current.id}`):'Schedule finished';
+    const phase=current?(current.status==='Scheduled'?`Waiting · next start ${stamp(current.planned)}`:`${current.status} #${current.id}`):'Schedule finished';
     const completed=slots.filter(r=>!activeRun(r)).length;
     const issues=slots.filter(r=>!activeRun(r)&&r.status!=='Complete').map(r=>`#${r.id}: ${r.status}`);
     const text=`${phase} · ${completed}/${slots.length} repetitions finished · ${done}/${total} workloads · window ends ${stamp(slots[0].deadline)}${issues.length?' · '+issues.join(', '):''}`;
@@ -324,6 +333,17 @@ async function startBenchmark(scheduled){
     trackedRun=r.id;runFilter='';await refresh();$('logRun').value=String(r.id);
   }catch(err){showError(err);}finally{submitting=false;updateCost();}
 }
-$('run').onclick=()=>startBenchmark(false);
-$('schedule').onclick=()=>startBenchmark(true);
+async function benchmarkAction(scheduled){
+  const active=state?.runs.find(activeRun);
+  if(!active)return startBenchmark(scheduled);
+  if(submitting||active.status==='Stopping'||!!active.batch!==scheduled)return;
+  if(!confirm(active.batch?'Stop this schedule and skip all remaining repetitions? Completed results will be kept.':`Stop benchmark #${active.id}? Completed results will be kept.`))return;
+  submitting=true;updateCost();
+  try{
+    await api('runs/stop',{id:active.id,started:active.started,batch:active.batch});
+    trackedRun=active.id;await refresh();
+  }catch(err){showError(err);}finally{submitting=false;updateCost();}
+}
+$('run').onclick=()=>benchmarkAction(false);
+$('schedule').onclick=()=>benchmarkAction(true);
 refresh().catch(showError);

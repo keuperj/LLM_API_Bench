@@ -52,15 +52,23 @@ class NoRedirect(HTTPRedirectHandler):
         return None  # Never forward a bearer credential to a redirect target.
 
 
-def stream(model, messages, *, output_limit=512):
+class BenchmarkStopped(Exception):
+    pass
+
+
+def check_stop(cancel):
+    if cancel is not None and cancel.is_set():
+        raise BenchmarkStopped()
+
+
+def stream(model, messages, *, output_limit=512, cancel=None):
     headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
     if model['secret']:
         headers['Authorization'] = 'Bearer ' + model['secret']
     body = dict(model=model['name'], messages=messages, stream=True,
                 stream_options={'include_usage': True})
     direct_openai = urlsplit(model['url']).hostname == 'api.openai.com'
-    if output_limit is not None:
-        body['max_completion_tokens' if direct_openai else 'max_tokens'] = output_limit
+    body['max_completion_tokens' if direct_openai else 'max_tokens'] = output_limit
     if direct_openai and model['name'] in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
         body['reasoning_effort'] = 'minimal'
     req = Request(model['url'], json.dumps(body).encode(), headers)
@@ -74,8 +82,10 @@ def stream(model, messages, *, output_limit=512):
     finish_reason = None
     start = time.perf_counter()
     try:
+        check_stop(cancel)
         with opener.open(req, timeout=60) as response:
             while True:
+                check_stop(cancel)
                 line = response.readline(262145)
                 if len(line) > 262144 or time.perf_counter() - start > 180:
                     raise ValueError('Stream exceeded safety limits')
@@ -139,9 +149,9 @@ def failure(exc):
     return 'Connection or stream format error'
 
 
-def measure(model, case, repeats, report=None, size='Short'):
+def measure(model, case, repeats, report=None, size='Short', cancel=None):
     prompts = workload_prompts(case, size)
-    output_limit = None if case in ('Coding', 'Multi-Agent Coding') else 512
+    output_limit = 2048 if case in ('Coding', 'Multi-Agent Coding') else 512
     latencies, errors = [], []
     known_time = token_count = attempts = 0
     start = time.perf_counter()
@@ -149,6 +159,7 @@ def measure(model, case, repeats, report=None, size='Short'):
     for rep in range(1, repeats + 1):
         messages = []
         for stage, prompt in enumerate(prompts):
+            check_stop(cancel)
             messages.append(dict(role='user', content=prompt))
             attempts += 1
             label = f'Repetition {rep}/{repeats}'
@@ -156,8 +167,11 @@ def measure(model, case, repeats, report=None, size='Short'):
                 label += ' · ' + ('planner', 'implementer', 'reviewer')[stage]
             call_start = time.perf_counter()
             try:
-                text, ttft, elapsed, tokens = stream(model, messages, output_limit=output_limit)
+                text, ttft, elapsed, tokens = stream(model, messages, output_limit=output_limit, cancel=cancel)
+            except BenchmarkStopped:
+                raise
             except Exception as exc:
+                check_stop(cancel)
                 msg = failure(exc)
                 errors.append(msg)
                 level, detail = 'ERROR', f'{msg} ({1000*(time.perf_counter()-call_start):.0f} ms)'

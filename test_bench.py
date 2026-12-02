@@ -55,6 +55,38 @@ def serve(handler, tls=None):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_stop_running_and_waiting(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(server.Handler) as app:
+            server.init()
+            with server.db() as c:
+                server.save(c,dict(name='test',url='http://localhost/chat'))
+            cfg=dict(models=[1],cases=['Chat','Multi-Agent Coding'],repeats=1)
+            def rows():
+                with server.db() as c:return [dict(r) for r in c.execute('SELECT r.*,s.batch FROM runs r LEFT JOIN slots s ON s.run=r.id ORDER BY r.id')]
+            def stop(row):
+                req=Request(f'http://127.0.0.1:{app.server_port}/api/runs/stop',json.dumps(row).encode(),{'Content-Type':'application/json'})
+                with urlopen(req,timeout=2) as res:self.assertEqual(res.status,202)
+            entered,release=threading.Event(),threading.Event()
+            def stream(model,msgs,*,output_limit,cancel):
+                if 'planner' in msgs[0]['content']:
+                    entered.set();release.wait(3);bench.check_stop(cancel)
+                return 'done',.01,.02,1
+            def wait_idle():
+                for _ in range(100):
+                    if all(r['status'] not in ('Running','Scheduled','Stopping') for r in rows()):return
+                    time.sleep(.01)
+                self.fail('Benchmark slot was not released')
+            with patch('bench.stream',side_effect=stream) as calls:
+                server.launch(cfg);self.assertTrue(entered.wait(2));run=rows()[0]
+                with self.assertRaises(HTTPError):stop(dict(run,started='stale'))
+                stop(run);self.assertEqual(rows()[0]['status'],'Stopping')
+                with self.assertRaises(ValueError):server.launch(cfg)
+                release.set();wait_idle();self.assertEqual(rows()[0]['status'],'Stopped');self.assertEqual(calls.call_count,2)
+                with server.db() as c:self.assertEqual(c.execute('SELECT count(*) FROM results').fetchone()[0],1)
+                with patch.object(server.random,'random',return_value=.5):server.launch(dict(cfg,repeats=3,hours=1))
+                stop(rows()[-1]);wait_idle();self.assertTrue(all(r['status']=='Stopped' for r in rows()));self.assertEqual(calls.call_count,2)
+                server.launch(dict(cfg,cases=['Chat']));wait_idle();self.assertEqual(rows()[-1]['status'],'Complete')
+
     @unittest.skipUnless(shutil.which('openssl'), 'OpenSSL CLI needed for temporary HTTPS fixture')
     def test_scoped_tls_certificate(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'):
@@ -120,7 +152,7 @@ class WorkflowTest(unittest.TestCase):
             # Capture the worker so the reservation can be tested before the first random start.
             with patch('server.threading.Thread') as thread:
                 first=server.launch(dict(config,hours=2))
-                batch,slots,deadline,models,variants=thread.call_args.kwargs['args']
+                batch,slots,deadline,models,variants,cancel=thread.call_args.kwargs['args']
                 self.assertEqual(slots[0][0],first)
                 for i,(_,planned) in enumerate(slots):
                     self.assertLessEqual(deadline-7200+i*2400,planned)
@@ -130,10 +162,9 @@ class WorkflowTest(unittest.TestCase):
             def no_wait(_):
                 with self.assertRaises(ValueError):server.launch(config)
             # Replace only the scheduler clock, not the mock HTTP provider's clock.
-            with patch('server.time') as clock:
+            with patch('server.time') as clock, patch.object(cancel,'wait',side_effect=no_wait):
                 clock.time.return_value=deadline-1
-                clock.sleep.side_effect=no_wait
-                server.scheduled_worker(batch,slots,deadline,models,variants)
+                server.scheduled_worker(batch,slots,deadline,models,variants,cancel)
             self.assertEqual(len(provider.calls),3)
             with server.db() as c:
                 self.assertEqual([tuple(r) for r in c.execute('SELECT status,total,repeats FROM runs')],[('Complete',1,1)]*3)
@@ -184,11 +215,8 @@ class WorkflowTest(unittest.TestCase):
                     self.assertNotEqual(case,'Chat')
                     self.assertTrue(bench.CONTEXT_SIZES[size]<=len(prompts[0])<bench.CONTEXT_SIZES[size]+500)
                 for stage,call in enumerate(provider.calls[offset:offset+n]):
-                    expected_limit = None if case in ('Coding','Multi-Agent Coding') else 512
-                    if expected_limit is None:
-                        self.assertNotIn('max_tokens',call)
-                    else:
-                        self.assertEqual(call['max_tokens'],expected_limit)
+                    expected_limit = 2048 if case in ('Coding','Multi-Agent Coding') else 512
+                    self.assertEqual(call['max_tokens'],expected_limit)
                     self.assertNotIn('max_completion_tokens',call)
                     self.assertEqual(row['outputLimit'],expected_limit)
                     self.assertEqual(call['messages'][0]['content'],prompts[0])
@@ -212,7 +240,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(len(calls),4)
             for call in calls:
                 body=json.loads(call.args[0].data)
-                self.assertNotIn('max_completion_tokens',body)
+                self.assertEqual(body['max_completion_tokens'],2048)
                 self.assertNotIn('max_tokens',body)
 
     def test_stream_failures_remain_distinct_in_results(self):
@@ -255,7 +283,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(state['runs'][0]['status'],'Completed with errors')
             self.assertEqual(len(state['results']),12)
             self.assertEqual(len(provider.calls),12)
-            self.assertEqual([call.get('max_tokens') for call in provider.calls],[512,512,None,None,None,None]*2)
+            self.assertEqual([call['max_tokens'] for call in provider.calls],[512,512,2048,2048,2048,2048]*2)
             self.assertTrue(all('max_completion_tokens' not in call for call in provider.calls))
             self.assertTrue(all('reasoning_effort' not in call for call in provider.calls))
             self.assertEqual(provider.calls[5]['messages'][3],dict(role='assistant',content='example answer'))

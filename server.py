@@ -14,11 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from bench import CASES, CONTEXT_SIZES, measure
+from bench import CASES, CONTEXT_SIZES, BenchmarkStopped, check_stop, measure
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / '.bench' / 'history.sqlite3'
 guard = threading.Lock()
+active_cancel = None  # One worker/schedule per server; assigned under guard before launch.
 
 
 def now():
@@ -58,7 +59,7 @@ def init():
         CREATE INDEX IF NOT EXISTS events_by_run ON events(run,id);''')
         if 'trustedCert' not in {r['name'] for r in c.execute('PRAGMA table_info(models)')}:
             c.execute("ALTER TABLE models ADD COLUMN trustedCert TEXT NOT NULL DEFAULT ''")
-        c.execute("UPDATE runs SET status='Interrupted' WHERE status IN ('Running','Scheduled')")
+        c.execute("UPDATE runs SET status='Interrupted' WHERE status IN ('Running','Scheduled','Stopping')")
         # Existing configurations get first choice; also backfill deleted models with saved results.
         legacy = list(c.execute('SELECT id,name FROM models WHERE id NOT IN (SELECT model FROM identities) ORDER BY id'))
         legacy += list(c.execute('''SELECT model,name FROM results WHERE id IN (SELECT MAX(id) FROM results GROUP BY model)
@@ -74,7 +75,7 @@ def init():
             used.add(label.casefold())
 
 
-def worker(run, models, cases, repeats):
+def worker(run, models, cases, repeats, cancel):
     status = 'Complete'
     context = 'Runner'
 
@@ -86,21 +87,24 @@ def worker(run, models, cases, repeats):
     try:
         for model in models:
             for case, size in cases:
+                check_stop(cancel)
                 started = now()
                 context = f"{model['benchmarkId']} · {case} · {size}"
                 report('INFO', 'Starting workload.')
-                result = measure(model, case, repeats, report, size)
+                result = measure(model, case, repeats, report, size, cancel)
                 if result['errors']:
                     status = 'Completed with errors'
                 with db() as c:
                     c.execute('INSERT INTO results(run,model,name,url,started,metrics) VALUES(?,?,?,?,?,?)',
                               (run, model['id'], model['name'], model['url'], started, json.dumps(result)))
+    except BenchmarkStopped:
+        status = 'Stopped'
     except Exception:
         status = 'Failed'
         report('ERROR', 'Unexpected runner failure outside the provider request.')
     finally:
         with db() as c:
-            c.execute('UPDATE runs SET status=? WHERE id=?', (status, run))
+            c.execute("UPDATE runs SET status=CASE WHEN status='Stopping' THEN 'Stopped' ELSE ? END WHERE id=?", (status, run))
 
 
 def require(test, message):
@@ -160,23 +164,43 @@ def save(c, data):
             raise ValueError('Benchmark ID already in use; choose a different ID') from None
 
 
-def scheduled_worker(batch, slots, deadline, models, variants):
+def scheduled_worker(batch, slots, deadline, models, variants, cancel):
     try:
         for run, planned in slots:
-            time.sleep(max(0, planned - time.time()))
+            if cancel.wait(max(0, planned - time.time())):
+                break
             with db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                if cancel.is_set():
+                    break
                 if time.time() >= deadline:
                     c.execute("UPDATE runs SET status='Missed' WHERE id=?", (run,))
                     continue
                 c.execute("UPDATE runs SET started=?,status='Running' WHERE id=?", (now(), run))
-            worker(run, models, variants, 1)
+            worker(run, models, variants, 1, cancel)
     finally:
         # A scheduler failure must not leave the workspace permanently reserved.
         with db() as c:
-            c.execute("UPDATE runs SET status='Failed' WHERE id IN (SELECT run FROM slots WHERE batch=?) AND status IN ('Running','Scheduled')", (batch,))
+            c.execute("UPDATE runs SET status=? WHERE id IN (SELECT run FROM slots WHERE batch=?) AND status IN ('Running','Scheduled','Stopping')", ('Stopped' if cancel.is_set() else 'Failed',batch))
+
+
+def stop(data):
+    run, started, batch = data.get('id'), data.get('started'), data.get('batch')
+    require(type(run) is int and 0<run<2**63 and isinstance(started,str) and (batch is None or isinstance(batch,str)), 'Invalid stop request')
+    with guard, db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        if batch:
+            # Slot start timestamps change when execution begins. The batch UUID is stable.
+            require(c.execute('SELECT 1 FROM slots WHERE batch=? AND run=?',(batch,run)).fetchone(), 'Unknown schedule')
+            changed=c.execute("UPDATE runs SET status='Stopping' WHERE id IN (SELECT run FROM slots WHERE batch=?) AND status IN ('Running','Scheduled','Stopping')",(batch,)).rowcount
+        else:
+            changed=c.execute("UPDATE runs SET status='Stopping' WHERE id=? AND started=? AND status IN ('Running','Stopping') AND id NOT IN (SELECT run FROM slots)",(run,started)).rowcount
+        require(changed and active_cancel is not None, 'Benchmark is no longer active')
+        active_cancel.set()
 
 
 def launch(data):
+    global active_cancel
     ids, cases, repeats = [data.get(k) for k in ('models', 'cases', 'repeats')]
     require(isinstance(ids, list) and 0 < len(ids) <= 32 and all(type(i) is int for i in ids) and len(ids) == len(set(ids)), 'Select 1–32 different models')
     require(isinstance(cases, list) and cases and all(isinstance(s, str) and s in CASES for s in cases) and len(cases) == len(set(cases)), 'Select valid workloads')
@@ -191,7 +215,7 @@ def launch(data):
     with guard:
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            require(not c.execute("SELECT 1 FROM runs WHERE status IN ('Running','Scheduled')").fetchone(), 'A benchmark is already running or scheduled')
+            require(not c.execute("SELECT 1 FROM runs WHERE status IN ('Running','Scheduled','Stopping')").fetchone(), 'A benchmark is already running or scheduled')
             models = [dict(r) for r in c.execute('SELECT m.*,i.benchmarkId FROM models m JOIN identities i ON i.model=m.id') if r['id'] in ids]
             require(len(models) == len(ids), 'Unknown model')
             insert = 'INSERT INTO runs(started,status,total,repeats) VALUES(?,?,?,?)'
@@ -213,7 +237,8 @@ def launch(data):
                 run = ids_created[0]
                 target,args = scheduled_worker,(batch, slots, deadline, models, variants)
         try:
-            threading.Thread(target=target, args=args, daemon=True).start()
+            active_cancel = threading.Event()
+            threading.Thread(target=target, args=(*args,active_cancel), daemon=True).start()
         except RuntimeError:
             with db() as c:
                 c.executemany("UPDATE runs SET status='Failed' WHERE id=?", [(i,) for i in ids_created])
@@ -272,6 +297,9 @@ class Handler(BaseHTTPRequestHandler):
             require(isinstance(data, dict), 'Expected JSON object')
             if self.path == '/api/runs':
                 return self.reply({'id':launch(data)}, status=202)
+            if self.path == '/api/runs/stop':
+                stop(data)
+                return self.reply({'ok':True}, status=202)
             with db() as c:
                 if self.path == '/api/models':
                     save(c, data)
@@ -283,8 +311,8 @@ class Handler(BaseHTTPRequestHandler):
                     row = c.execute('SELECT status FROM runs WHERE id=? AND started=?', (run, started)).fetchone()
                     if not row:
                         return self.reply({'error':'Run no longer exists'}, status=404)
-                    if row['status'] in ('Running','Scheduled') or c.execute('''SELECT 1 FROM slots s JOIN runs r ON r.id=s.run
-                            WHERE s.batch=(SELECT batch FROM slots WHERE run=?) AND r.status IN ('Running','Scheduled')''',(run,)).fetchone():
+                    if row['status'] in ('Running','Scheduled','Stopping') or c.execute('''SELECT 1 FROM slots s JOIN runs r ON r.id=s.run
+                            WHERE s.batch=(SELECT batch FROM slots WHERE run=?) AND r.status IN ('Running','Scheduled','Stopping')''',(run,)).fetchone():
                         return self.reply({'error':'An active benchmark or schedule cannot be deleted'}, status=409)
                     c.execute('DELETE FROM slots WHERE run=?', (run,))
                     c.execute('DELETE FROM events WHERE run=?', (run,))
