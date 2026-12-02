@@ -8,11 +8,11 @@ A local web console for comparing streaming LLM APIs, part of [Llameros](https:/
 python3 server.py
 ```
 
-Open `http://127.0.0.1:8765` (change with `--port`). Add each provider’s exact model ID, **full chat-completions endpoint URL**, and optional bearer key. Select models and workloads, set repetitions, review the projected API call count, and run. Calls may incur provider charges. Endpoints must accept OpenAI-compatible SSE chat completions with `stream_options.include_usage`. For direct OpenAI models such as `gpt-5-mini`, use `https://api.openai.com/v1/chat/completions` and your OpenAI API key. The runner sends `max_completion_tokens: 512` to that host; other providers retain `max_tokens: 512`.
+Open `http://127.0.0.1:8765` (change with `--port`). Add each provider’s exact model ID, **full chat-completions endpoint URL**, and optional bearer key. Select models and workloads, set repetitions, review the projected API call count, and run. Calls may incur provider charges. Endpoints must accept OpenAI-compatible SSE chat completions with `stream_options.include_usage`. For direct OpenAI models such as `gpt-5-mini`, use `https://api.openai.com/v1/chat/completions` and your OpenAI API key. Direct OpenAI requests use `max_completion_tokens`; other providers use `max_tokens`. Coding and Multi-Agent Coding allow **2,048 output tokens per request** at every context size, including each planner, implementer and reviewer call. Chat and Text Comprehension remain at **512**.
 
 Chat exercises conversational planning; comprehension requires reasoning over a supplied dispatch; coding asks for a function and tests. Multi-agent coding chains a planner, implementer, and reviewer on the **same selected model**, passing the conversation forward. Generated code is never executed. This measures service performance, not answer quality.
 
-Direct OpenAI `gpt-5-mini` requests use minimal reasoning effort so the 512-token completion budget is less likely to be spent before visible text arrives. TTFT still measures the first visible text, not reasoning or metadata. The Log distinguishes a token limit reached without text from a stream that ended prematurely.
+Direct OpenAI `gpt-5-mini` requests use minimal reasoning effort so the completion budget is less likely to be spent before visible text arrives. TTFT still measures the first visible text, not reasoning or metadata. The Log distinguishes a token limit reached without text from a stream that ended prematurely.
 
 ### Model identity
 

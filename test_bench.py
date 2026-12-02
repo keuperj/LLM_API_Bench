@@ -184,6 +184,9 @@ class WorkflowTest(unittest.TestCase):
                     self.assertNotEqual(case,'Chat')
                     self.assertTrue(bench.CONTEXT_SIZES[size]<=len(prompts[0])<bench.CONTEXT_SIZES[size]+500)
                 for stage,call in enumerate(provider.calls[offset:offset+n]):
+                    expected_limit = 2048 if case in ('Coding','Multi-Agent Coding') else 512
+                    self.assertEqual(call['max_tokens'],expected_limit)
+                    self.assertEqual(row['outputLimit'],expected_limit)
                     self.assertEqual(call['messages'][0]['content'],prompts[0])
                     self.assertEqual(len(call['messages']),2*stage+1)
                 offset+=n
@@ -197,6 +200,16 @@ class WorkflowTest(unittest.TestCase):
             req = opener.return_value.open.call_args.args[0]
             self.assertEqual(json.loads(req.data), dict(model='gpt-5-mini',messages=messages,stream=True,
                              max_completion_tokens=512,reasoning_effort='minimal',stream_options={'include_usage':True}))
+            opener.return_value.open.side_effect=lambda *a,**kw: io.BytesIO(b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+            opener.return_value.open.reset_mock()
+            for case in ('Coding','Multi-Agent Coding'):
+                self.assertFalse(bench.measure(model,case,1)['errors'])
+            calls=opener.return_value.open.call_args_list
+            self.assertEqual(len(calls),4)
+            for call in calls:
+                body=json.loads(call.args[0].data)
+                self.assertEqual(body['max_completion_tokens'],2048)
+                self.assertNotIn('max_tokens',body)
 
     def test_stream_failures_remain_distinct_in_results(self):
         model = dict(name='gpt-5-mini',url='https://api.openai.com/v1/chat/completions',secret='test')
@@ -238,7 +251,8 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(state['runs'][0]['status'],'Completed with errors')
             self.assertEqual(len(state['results']),12)
             self.assertEqual(len(provider.calls),12)
-            self.assertTrue(all(call.get('max_tokens')==512 and 'max_completion_tokens' not in call for call in provider.calls))
+            self.assertEqual([call['max_tokens'] for call in provider.calls],[512,512,2048,2048,2048,2048]*2)
+            self.assertTrue(all('max_completion_tokens' not in call for call in provider.calls))
             self.assertTrue(all('reasoning_effort' not in call for call in provider.calls))
             self.assertEqual(provider.calls[5]['messages'][3],dict(role='assistant',content='example answer'))
             self.assertEqual(len(provider.calls[5]['messages']),5)

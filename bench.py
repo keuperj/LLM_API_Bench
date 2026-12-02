@@ -52,14 +52,14 @@ class NoRedirect(HTTPRedirectHandler):
         return None  # Never forward a bearer credential to a redirect target.
 
 
-def stream(model, messages):
+def stream(model, messages, *, output_limit=512):
     headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
     if model['secret']:
         headers['Authorization'] = 'Bearer ' + model['secret']
     body = dict(model=model['name'], messages=messages, stream=True,
                 stream_options={'include_usage': True})
     direct_openai = urlsplit(model['url']).hostname == 'api.openai.com'
-    body['max_completion_tokens' if direct_openai else 'max_tokens'] = 512
+    body['max_completion_tokens' if direct_openai else 'max_tokens'] = output_limit
     if direct_openai and model['name'] in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
         body['reasoning_effort'] = 'minimal'
     req = Request(model['url'], json.dumps(body).encode(), headers)
@@ -140,6 +140,7 @@ def failure(exc):
 
 def measure(model, case, repeats, report=None, size='Short'):
     prompts = workload_prompts(case, size)
+    output_limit = 2048 if case in ('Coding', 'Multi-Agent Coding') else 512
     latencies, errors = [], []
     known_time = token_count = attempts = 0
     start = time.perf_counter()
@@ -154,7 +155,7 @@ def measure(model, case, repeats, report=None, size='Short'):
                 label += ' · ' + ('planner', 'implementer', 'reviewer')[stage]
             call_start = time.perf_counter()
             try:
-                text, ttft, elapsed, tokens = stream(model, messages)
+                text, ttft, elapsed, tokens = stream(model, messages, output_limit=output_limit)
             except Exception as exc:
                 msg = failure(exc)
                 errors.append(msg)
@@ -173,7 +174,7 @@ def measure(model, case, repeats, report=None, size='Short'):
             if level == 'ERROR':
                 break
     wall = time.perf_counter() - start - logging_time
-    return dict(case=case, contextSize=size, initialChars=len(prompts[0]), attempts=attempts, ok=len(latencies), errors=errors,
+    return dict(case=case, contextSize=size, outputLimit=output_limit, initialChars=len(prompts[0]), attempts=attempts, ok=len(latencies), errors=errors,
                 ttft=1000 * sum(latencies) / len(latencies) if latencies else None,
                 tps=token_count / known_time if known_time else None,
                 rpm=60 * len(latencies) / wall)
