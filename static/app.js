@@ -295,12 +295,6 @@ $('pdfReport').onclick=async()=>{
   }catch(err){showError(err);}
 };
 function showError(e){$('notice').textContent=e.message;}
-let probeVersion=0;
-function resetProbe(clearList=true){
-  ++probeVersion;
-  $('probeStatus').textContent='';$('testModel').disabled=$('searchModels').disabled=false;
-  if(clearList){$('availableModels').replaceChildren();$('availableRow').hidden=true;}
-}
 function editor(m){
   resetProbe();$('searchTools').hidden=$('testModel').hidden=$('testHint').hidden=!!m;
   editing=m; $('form').reset(); $('formError').textContent='';
@@ -322,28 +316,38 @@ async function draftModel(){
     if(remove)model.trustedCert='';else if(file)model.trustedCert=await file.text();
     return model;
 }
-$('form').oninput=e=>{resetProbe(['url','key','certFile'].includes(e.target.id));$('formError').textContent='';};
-$('availableModels').onchange=e=>{if(e.target.value)$('name').value=e.target.value;};
-async function probeModel(search){
-  if(!$('url').reportValidity()||(!search&&!$('name').reportValidity()))return;
-  resetProbe(search);const version=probeVersion;
-  $('testModel').disabled=$('searchModels').disabled=true;$('formError').textContent='';
-  $('probeStatus').textContent=search?'Searching for models…':'Testing streaming response…';
-  try{
-    const result=await api('models/'+(search?'search':'test'),await draftModel());
-    if(version!==probeVersion||!$('modal').open)return;
-    $('url').value=result.url;
-    if(search){
-      const select=$('availableModels');select.add(new Option('Choose a model…',''));
-      for(const id of result.models)select.add(new Option(id,id));
-      $('availableRow').hidden=!result.models.length;
-      $('probeStatus').textContent=result.models.length?'Select an available model or type its name below.':'No models returned. You can still enter a name manually.';
-    }else $('probeStatus').textContent='Test passed: the model returned a streaming response.';
-  }catch(err){if(version===probeVersion){$('probeStatus').textContent='';$('formError').textContent=err.message;}}
-  finally{if(version===probeVersion)$('testModel').disabled=$('searchModels').disabled=false;}
+function bindProbe({modal,name,url,search,test,list,row,status,error,draft}){
+  let version=0;
+  function reset(clearList=true){
+    ++version;$(status).textContent=$(error).textContent='';$(test).disabled=$(search).disabled=false;
+    if(clearList){$(list).replaceChildren();$(row).hidden=true;}
+  }
+  async function run(discover){
+    if((url&&!$(url).reportValidity())||(!discover&&!$(name).reportValidity()))return;
+    reset(discover);const request=version;
+    $(test).disabled=$(search).disabled=true;
+    $(status).textContent=discover?'Searching for models…':'Testing streaming response…';
+    try{
+      const result=await api('models/'+(discover?'search':'test'),await draft());
+      if(request!==version||!$(modal).open)return;
+      if(url)$(url).value=result.url;
+      if(discover){
+        $(list).add(new Option('Choose a model…',''));
+        for(const id of result.models)$(list).add(new Option(id,id));
+        $(row).hidden=!result.models.length;
+        $(status).textContent=result.models.length?'Select an available model or type its name below.':'No models returned. You can still enter a name manually.';
+      }else $(status).textContent='Test passed: the model returned a streaming response.';
+    }catch(err){if(request===version){$(status).textContent='';$(error).textContent=err.message;}}
+    finally{if(request===version)$(test).disabled=$(search).disabled=false;}
+  }
+  $(list).onchange=e=>{if(e.target.value)$(name).value=e.target.value;};
+  $(search).onclick=()=>run(true);$(test).onclick=()=>run(false);
+  return reset;
 }
-$('searchModels').onclick=()=>probeModel(true);
-$('testModel').onclick=()=>probeModel(false);
+const resetProbe=bindProbe({modal:'modal',name:'name',url:'url',search:'searchModels',test:'testModel',list:'availableModels',row:'availableRow',status:'probeStatus',error:'formError',draft:draftModel});
+const resetCloneProbe=bindProbe({modal:'cloneModal',name:'cloneName',search:'cloneSearch',test:'cloneTest',list:'cloneAvailable',row:'cloneAvailableRow',status:'cloneStatus',error:'cloneError',draft:()=>({source:+$('cloneForm').dataset.source,name:$('cloneName').value})});
+$('form').oninput=e=>resetProbe(['url','key','certFile'].includes(e.target.id));
+$('cloneForm').oninput=()=>resetCloneProbe(false);
 $('form').onsubmit=async e=>{
   e.preventDefault();
   try{
@@ -364,7 +368,7 @@ $('models').onclick=async e=>{
   if(!d)return;
   if(d.clone){
     const m=state.models.find(m=>m.id===+d.clone);
-    $('cloneForm').reset();$('cloneForm').dataset.source=m.id;$('cloneError').textContent='';
+    $('cloneForm').reset();$('cloneForm').dataset.source=m.id;resetCloneProbe();
     $('cloneSource').textContent=`Copy the URL, saved certificate and API key from ${modelLabel(m)}. The original endpoint will not change.`;
     $('cloneModal').showModal();
   }

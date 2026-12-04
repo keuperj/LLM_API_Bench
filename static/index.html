@@ -32,7 +32,8 @@
 <dialog id="cloneModal" aria-labelledby="cloneTitle"><form id="cloneForm"><small>ENDPOINT CONFIGURATION</small><h2 id="cloneTitle">Clone model</h2>
 <p id="cloneSource" class="hint"></p>
 <label>New benchmark ID<input id="cloneId" required maxlength="200" autofocus></label>
+<button type="button" id="cloneSearch">Search models</button><label id="cloneAvailableRow" hidden>Available models<select id="cloneAvailable"></select></label>
 <label>Provider model name<input id="cloneName" required maxlength="200" placeholder="Exact name expected by the API"></label>
-<p id="cloneError" role="alert"></p><div class="actions"><button type="button" id="cloneCancel">Cancel</button><button class="primary">Create model</button></div></form></dialog>
+<p class="hint">Test sends one short streaming request. Provider charges may apply.</p><p id="cloneStatus" role="status"></p><p id="cloneError" role="alert"></p><div class="actions"><button type="button" id="cloneCancel">Cancel</button><button type="button" id="cloneTest">Test model</button><button class="primary">Create model</button></div></form></dialog>
 <section id="printReport" aria-label="API Bench printable report"></section>
 </body></html>

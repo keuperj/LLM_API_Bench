@@ -147,7 +147,15 @@ def endpoint_fields(data):
     return name,url,key,pem
 
 
-def probe(data, discover):
+def clone_fields(c, data):
+    source = data.get('source')
+    require(type(source) is int and 0 < source < 2**63, 'Invalid source model')
+    row = c.execute('SELECT url,secret AS key,trustedCert FROM models WHERE id=?',(source,)).fetchone()
+    require(row is not None, 'Source model no longer exists')
+    return dict(row, name=data.get('name'), benchmarkId=data.get('benchmarkId'))
+
+
+def probe(data, discover, *, saved_url=False):
     name,url,key,pem = endpoint_fields(dict(data,name='discovery') if discover else data)
     parts = urlsplit(url)
     path = parts.path.rstrip('/')
@@ -155,7 +163,7 @@ def probe(data, discover):
         base = path.removesuffix('/chat/completions').removesuffix('/models') if path else '/v1'
         catalog = parts._replace(path=base+'/models').geturl()
         url = parts._replace(path=base+'/chat/completions').geturl()
-    elif not path or path.endswith('/v1'):
+    elif not saved_url and (not path or path.endswith('/v1')):
         url = parts._replace(path=(path or '/v1')+'/chat/completions').geturl()
     model = dict(name=name,url=url,secret=key,trustedCert=pem)
     try:
@@ -339,6 +347,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             require(isinstance(data, dict), 'Expected JSON object')
             if self.path in probes:
+                if 'source' in data:
+                    with db() as c:
+                        fields = clone_fields(c,data)
+                    return self.reply(probe(fields,self.path=='/api/models/search',saved_url=True))
                 return self.reply(probe(data,self.path=='/api/models/search'))
             if self.path == '/api/runs':
                 return self.reply({'id':launch(data)}, status=202)
@@ -349,12 +361,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.path == '/api/models':
                     save(c, data)
                 elif self.path == '/api/models/clone':
-                    source = data.get('source')
-                    require(type(source) is int and 0 < source < 2**63, 'Invalid source model')
                     c.execute('BEGIN IMMEDIATE')
-                    row = c.execute('SELECT url,secret AS key,trustedCert FROM models WHERE id=?',(source,)).fetchone()
-                    require(row is not None, 'Source model no longer exists')
-                    save(c, dict(row, name=data.get('name'), benchmarkId=data.get('benchmarkId')))
+                    save(c, clone_fields(c,data))
                 elif self.path == '/api/runs/delete':
                     run, started = data.get('id'), data.get('started')
                     require(type(run) is int and 0 < run < 2**63 and isinstance(started, str), 'Invalid run')

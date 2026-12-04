@@ -118,8 +118,13 @@ class WorkflowTest(unittest.TestCase):
                             '-keyout',str(key),'-out',str(cert)],capture_output=True,check=True)
             pem=cert.read_text()
             tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(cert,key)
-            with serve(Provider,tls) as provider, serve(server.Handler) as app:
-                url=f'https://localhost:{provider.server_port}/chat'
+            class SecureCatalog(Provider):
+                def do_GET(self):
+                    if self.path!='/v1/models':return self.send_error(404)
+                    if self.headers.get('Authorization')!='Bearer secret-value':return self.send_error(401)
+                    self.send_response(200);self.end_headers();self.wfile.write(b'{"data":[{"id":"second"}]}')
+            with serve(SecureCatalog,tls) as provider, serve(server.Handler) as app:
+                url=f'https://localhost:{provider.server_port}/v1/chat/completions'
                 data=dict(name='first',url=url,key='secret-value',trustedCert=pem)
                 with server.db() as c:
                     server.save(c,data)
@@ -128,8 +133,17 @@ class WorkflowTest(unittest.TestCase):
                 with urlopen(f'http://127.0.0.1:{app.server_port}/api/state') as r:
                     state=json.load(r); self.assertTrue(state['models'][0]['hasCert']); self.assertNotIn('BEGIN CERTIFICATE',json.dumps(state))
                 clone=dict(source=1,benchmarkId='Second endpoint',name='second')
-                def clone_request(payload):
-                    return Request(f'http://127.0.0.1:{app.server_port}/api/models/clone',json.dumps(payload).encode(),{'Content-Type':'application/json'})
+                def clone_request(payload, action='clone'):
+                    return Request(f'http://127.0.0.1:{app.server_port}/api/models/{action}',json.dumps(payload).encode(),{'Content-Type':'application/json'})
+                draft=dict(source=1,name='second',url='http://localhost:1',key='wrong',trustedCert='invalid')
+                for action,expected in [('search',dict(url=url,models=['second'])),('test',dict(url=url))]:
+                    with urlopen(clone_request(draft,action)) as r:self.assertEqual(json.load(r),expected)
+                    with self.assertRaises(HTTPError) as err:urlopen(clone_request(dict(draft,source=999),action))
+                    self.assertEqual(err.exception.code,400)
+                self.assertEqual([r['model'] for r in provider.calls],['second'])
+                with server.db() as c:
+                    self.assertEqual([dict(r) for r in c.execute('SELECT * FROM models')],[model])
+                    self.assertEqual(c.execute('SELECT COUNT(*) FROM runs').fetchone()[0],0)
                 with urlopen(clone_request(clone)) as r:self.assertEqual(json.load(r),{'ok':True})
                 for invalid in (clone,dict(clone,source=999),dict(clone,benchmarkId=''),dict(clone,name='')):
                     with self.assertRaises(HTTPError) as err:urlopen(clone_request(invalid))
