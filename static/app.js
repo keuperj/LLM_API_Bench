@@ -136,6 +136,7 @@ async function refresh(){
 function plot(){
   const rows=state.results.filter(r=>!runFilter || r.run===+runFilter);
   $('modelSummary').innerHTML=modelSummary(rows);
+  renderComparison(rows);
   $('pdfReport').disabled=!state.results.length;
   const run=state.runs.find(r=>r.id===+runFilter)||state.runs.find(r=>r.status==='Running');
   $('progress').textContent=run?`Run #${run.id} · ${run.status} · ${state.results.filter(r=>r.run===run.id).length}/${run.total} workload results · ${run.repeats} repetition(s)`:'';
@@ -203,6 +204,56 @@ function modelSummary(rows){
   }).join('');
   return `<section class="chart-card"><h3>Model summary</h3><p class="hint">One mean per model and metric across all workload and context-size measurements in the selected runs. Each metric has its own scale; n counts available measurements.</p><div class="summary-panels">${panels}</div></section>`;
 }
+const compared=new Set();
+function renderComparison(rows){
+  const options=[...new Map(rows.map(r=>[modelKey(r),r]))].sort(([a],[b])=>a.localeCompare(b));
+  const label=r=>r.benchmarkId??`${r.name} · ${r.url}`;
+  const choices=options.map(([key,r])=>`<label><input type="checkbox" value="${esc(key)}" ${compared.has(key)?'checked':''}> ${esc(label(r))}</label>`).join('');
+  const chooser=$('compareChoices');
+  if(chooser.dataset.markup!==choices){chooser.innerHTML=choices;chooser.dataset.markup=choices;}
+  updateCombinedPlots(rows);
+}
+$('compareChoices').onchange=e=>{
+  const {value,checked}=e.target;
+  if(checked)compared.add(value);else compared.delete(value);
+  // The browser has already updated the checkbox; keep its keyboard focus.
+  const rows=state.results.filter(r=>!runFilter||r.run===+runFilter);
+  updateCombinedPlots(rows);
+};
+function updateCombinedPlots(rows){
+  const selectedRows=rows.filter(r=>compared.has(modelKey(r)));
+  $('combinedPlots').innerHTML=new Set(rows.map(modelKey)).size<2?'<p class="hint">This run filter contains results for fewer than two models. Try All benchmark times.</p>':
+    new Set(selectedRows.map(modelKey)).size<2?'<p class="hint">Choose at least two models to display the plots.</p>':combinedCharts(selectedRows,state.cases);
+}
+function runStats(rows,metric){
+  const byRun=new Map();
+  for(const row of rows){
+    if(!Number.isFinite(row[metric]))continue;
+    if(!byRun.has(row.run))byRun.set(row.run,[]);
+    byRun.get(row.run).push(row[metric]);
+  }
+  return stats([...byRun.values()].map(values=>stats(values).mean));
+}
+function combinedCharts(rows,cases){
+  ({rows,cases}=chartSeries(rows,cases));
+  const models=new Map();
+  for(const row of rows){
+    const key=modelKey(row);
+    if(!models.has(key))models.set(key,{label:row.benchmarkId??`${row.name} · ${row.url}`,groups:new Map()});
+    const groups=models.get(key).groups;
+    if(!groups.has(row.case))groups.set(row.case,[]);
+    groups.get(row.case).push(row);
+  }
+  const ordered=[...models.values()].sort((a,b)=>a.label.localeCompare(b.label));
+  return Object.entries(metricNames).map(([metric,title])=>{
+    let max=0;
+    const groups=cases.filter(c=>ordered.some(m=>m.groups.has(c))).map(c=>({name:c,bars:ordered.map(m=>{
+      const {mean,n}=runStats(m.groups.get(c)||[],metric);max=Math.max(max,mean??0);return {label:m.label,mean,n};
+    })}));
+    const chart=groups.map(g=>`<section class="combined-group"><h5>${esc(g.name)}</h5><div class="combined-bars">${g.bars.map(({label,mean,n},i)=>`<div class="summary-column"><div class="summary-track"><b style="height:${max?100*(mean??0)/max:0}%;background:${colors[i%colors.length]}"></b></div><span class="summary-axis-name">${esc(label)}</span><strong>${fmt(mean)}</strong><span>n=${n}</span></div>`).join('')}</div></section>`).join('');
+    return `<section><h4>${title}</h4><p class="hint">${metric==='ttft'?'Lower':'Higher'} is better · Scale: 0 – ${fmt(max)} · Mean across runs (n) · — means no measurement</p><div class="combined-groups">${chart}</div></section>`;
+  }).join('');
+}
 function comparisonCharts(rows,cases){
   ({rows,cases}=chartSeries(rows,cases));
   const groups=new Map();
@@ -217,13 +268,7 @@ function comparisonCharts(rows,cases){
     let max=0;
     const models=[...groups.values()].map(g=>({group:g,values:cases.map(c=>{
       // Duplicate configurations with the same endpoint/ID still get one vote per run.
-      const byRun=new Map();
-      for(const row of g.cases.get(c)||[]){
-        if(!Number.isFinite(row[metric]))continue;
-        if(!byRun.has(row.run))byRun.set(row.run,[]);
-        byRun.get(row.run).push(row[metric]);
-      }
-      const s=stats([...byRun.values()].map(values=>stats(values).mean));
+      const s=runStats(g.cases.get(c)||[],metric);
       if(s.n)max=Math.max(max,s.mean+(s.sd??0));
       return s;
     })}));

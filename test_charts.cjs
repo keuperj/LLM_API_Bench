@@ -56,6 +56,26 @@ element('historyModel').value=JSON.stringify(['A','https://b']);
 context.historyChart();
 assert.equal((element('historyPlot').innerHTML.match(/<circle /g)||[]).length,1);
 console.log('Chart checks passed.');
+const comparisonRows=[
+  {...rows[0],benchmarkId:'A',case:'Coding',run:1,ttft:10,tps:null,rpm:0},
+  {...rows[0],benchmarkId:'A',case:'Coding',run:1,ttft:30,tps:null,rpm:0},
+  {...rows[0],benchmarkId:'A',case:'Coding',run:2,ttft:60,tps:null,rpm:0},
+  {...rows[0],benchmarkId:'B',case:'Coding',contextSize:'Medium',ttft:90,tps:17},
+  {...rows[0],benchmarkId:'<C>',case:'Chat'},
+];
+element('compareChoices').dataset={};context.fixture.results=comparisonRows;
+context.renderComparison(comparisonRows);
+const choose=value=>element('compareChoices').onchange({target:{value,checked:true}});
+choose('A');assert.match(element('combinedPlots').innerHTML,/at least two/);
+choose('B');const combined=element('combinedPlots').innerHTML;
+assert.equal((combined.match(/<h4>/g)||[]).length,3);
+assert.match(combined,/Coding · Short/);assert.match(combined,/Coding · Medium/);
+assert.match(combined,/<strong>40<\/strong><span>n=2/); // (mean(10,30) + 60) / 2
+assert.match(combined,/<strong>0<\/strong><span>n=2/);assert.match(combined,/<strong>—<\/strong><span>n=0/);
+assert.doesNotMatch(combined,/&lt;C&gt;/);choose('<C>');assert.match(element('combinedPlots').innerHTML,/&lt;C&gt;/);
+context.renderComparison(comparisonRows.slice(0,1));assert.match(element('combinedPlots').innerHTML,/fewer than two/);
+context.renderComparison(comparisonRows);assert.match(element('combinedPlots').innerHTML,/Coding · Medium/);
+context.fixture.results=rows;
 const report=context.reportMarkup({results:rows,cases},'2');
 assert.match(report,/Llameros logo/);
 assert.match(report,/<h1>API Bench<\/h1>/);

@@ -1,3 +1,10 @@
+#compareChoices,.combined-bars,.combined-groups{display:flex;gap:12px}
+#compareChoices{flex-wrap:wrap}
+#compareChoices label{overflow-wrap:anywhere;cursor:pointer}
+.combined-groups{overflow-x:auto;align-items:flex-start}
+.combined-group{flex:none;padding:0 10px 8px;border-left:1px solid var(--line)}
+.combined-group h5{margin:10px 0}
+.combined-bars .summary-column{flex:none;width:66px}
 .results-heading,.report-brand{display:flex;align-items:center;justify-content:space-between;gap:14px}.results-heading button{flex:none}#printReport{display:none}
 @page{size:A4 portrait;margin:13mm}
 @media print{

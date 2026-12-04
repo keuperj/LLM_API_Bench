@@ -113,6 +113,8 @@ Select **PDF Report** at the top right of **Results & history**, then choose **S
 
 In **Results & history**, three grouped bar charts compare all four workloads for each saved model name and endpoint. **All benchmark times** gives each available run-level measurement equal weight. Labels show mean, sample standard deviation (n−1, for two or more measurements), and count. Single-run mode shows the individual values. Missing metrics are excluded, not counted as zero; zero RPM from an entirely failed workload is an observed value. Partial runs contribute the measurements they recorded.
 
+Directly below **Model summary**, **Compare models** lets you select two or more measured endpoints, including archived ones. Each metric has a shared scale across workload/context groups, with adjacent bars in the same model order. The run filter applies to both the choices and measurements. Values are means across available runs; `n=0` and a dash indicate missing data, not a measured zero.
+
 Under **Model history**, select a model/endpoint and a metric to plot all workloads against their recorded workload start times, regardless of the comparison run filter. Hover over points for exact local timestamps, values and run IDs. Archived models remain selectable even after deletion. Raw values and failures remain available under **Individual run measurements** and **Log**.
 
 - **TTFT (ms):** mean request-to-first-visible-text delay for successful requests; metadata-only chunks do not count.
