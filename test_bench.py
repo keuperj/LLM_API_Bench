@@ -55,6 +55,27 @@ def serve(handler, tls=None):
 
 
 class WorkflowTest(unittest.TestCase):
+    def test_unsaved_model_search_and_probe(self):
+        class Catalog(Provider):
+            def do_GET(self):
+                if self.path!='/v1/models':return self.send_error(404)
+                if self.headers.get('Authorization')!='Bearer secret-value':return self.send_error(401)
+                self.send_response(200);self.end_headers()
+                self.wfile.write(b'{"data":[{"id":"second"},{"id":"first"},{"id":"first"}]}')
+        with serve(Catalog) as provider, serve(server.Handler) as app, patch.object(server,'db',side_effect=AssertionError('Draft must not touch database')):
+            base=f'http://127.0.0.1:{provider.server_port}'
+            def post(action,**fields):
+                req=Request(f'http://127.0.0.1:{app.server_port}/api/models/{action}',json.dumps(fields).encode(),{'Content-Type':'application/json'})
+                with urlopen(req,timeout=3) as res:return json.load(res)
+            chat=base+'/v1/chat/completions'
+            for url in (base,base+'/v1/',chat):
+                self.assertEqual(post('search',url=url,key='secret-value'),dict(models=['first','second'],url=chat))
+            self.assertEqual(post('test',url=base+'/v1',key='secret-value',name='second'),dict(url=chat))
+            self.assertEqual([r['model'] for r in provider.calls],['second'])
+            for action in ('test','search'):
+                with self.assertRaises(HTTPError) as err:post(action,url=chat,key='wrong',name='first')
+                self.assertEqual(json.load(err.exception),{'error':'Provider HTTP 401'})
+
     def test_stop_running_and_waiting(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(server,'DB',Path(tmp)/'test.db'), serve(server.Handler) as app:
             server.init()

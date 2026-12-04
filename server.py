@@ -13,8 +13,10 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from urllib.error import HTTPError
+from urllib.request import Request
 
-from bench import CASES, CONTEXT_SIZES, BenchmarkStopped, check_stop, measure
+from bench import CASES, CONTEXT_SIZES, BenchmarkStopped, check_stop, failure, measure, provider_opener, stream
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / '.bench' / 'history.sqlite3'
@@ -130,7 +132,7 @@ def validate_cert(pem):
             raise ValueError('Invalid PEM certificate') from None
 
 
-def save(c, data):
+def endpoint_fields(data):
     name, url, key = [data.get(k, '') for k in ('name', 'url', 'key')]
     require(all(isinstance(x, str) and x.isprintable() for x in (name, url)) and
             isinstance(key, str) and (not key or key.isascii() and key.isprintable()), 'Invalid model fields')
@@ -142,6 +144,46 @@ def save(c, data):
     pem = data.get('trustedCert', '')
     validate_cert(pem)
     require(not pem or u.scheme=='https', 'Trusted certificates require an HTTPS endpoint')
+    return name,url,key,pem
+
+
+def probe(data, discover):
+    name,url,key,pem = endpoint_fields(dict(data,name='discovery') if discover else data)
+    parts = urlsplit(url)
+    path = parts.path.rstrip('/')
+    if discover:
+        base = path.removesuffix('/chat/completions').removesuffix('/models') if path else '/v1'
+        catalog = parts._replace(path=base+'/models').geturl()
+        url = parts._replace(path=base+'/chat/completions').geturl()
+    elif not path or path.endswith('/v1'):
+        url = parts._replace(path=(path or '/v1')+'/chat/completions').geturl()
+    model = dict(name=name,url=url,secret=key,trustedCert=pem)
+    try:
+        if not discover:
+            stream(model,[dict(role='user',content='Reply with OK.')],output_limit=128)
+            return dict(url=url)
+        headers = {'Accept':'application/json'}
+        if key: headers['Authorization'] = 'Bearer '+key
+        with provider_opener(model).open(Request(catalog,headers=headers),timeout=15) as response:
+            raw = response.read(2**20+1)
+    except HTTPError as exc:
+        raise ValueError(f'Provider HTTP {exc.code}') from None
+    except Exception as exc:
+        raise ValueError(failure(exc)) from None
+    require(len(raw)<=2**20,'Model list exceeds 1 MiB')
+    try:
+        listing = json.loads(raw)
+    except (ValueError,RecursionError):
+        raise ValueError('Provider returned an invalid JSON model list') from None
+    require(isinstance(listing,dict) and isinstance(listing.get('data'),list),'Expected a model list with a data array')
+    ids = {item['id'] for item in listing['data'] if isinstance(item,dict) and isinstance(item.get('id'),str)
+           and item['id'].isprintable() and item['id'].strip() and len(item['id'])<=200}
+    return dict(models=sorted(ids),url=url)
+
+
+def save(c, data):
+    name,url,key,pem = endpoint_fields(data)
+    u = urlsplit(url)
     if data.get('id'):
         if 'trustedCert' not in data:
             existing = c.execute('SELECT url,trustedCert FROM models WHERE id=?',(data['id'],)).fetchone()
@@ -292,9 +334,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({'error':'Local JSON requests only'}, status=403)
         try:
             length = int(self.headers.get('Content-Length', '0'))
-            require(0 < length <= (131072 if self.path=='/api/models' else 32768), 'Invalid request size')
+            probes = ('/api/models/search','/api/models/test')
+            require(0 < length <= (131072 if self.path in ('/api/models',*probes) else 32768), 'Invalid request size')
             data = json.loads(self.rfile.read(length))
             require(isinstance(data, dict), 'Expected JSON object')
+            if self.path in probes:
+                return self.reply(probe(data,self.path=='/api/models/search'))
             if self.path == '/api/runs':
                 return self.reply({'id':launch(data)}, status=202)
             if self.path == '/api/runs/stop':

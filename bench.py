@@ -61,6 +61,15 @@ def check_stop(cancel):
         raise BenchmarkStopped()
 
 
+def provider_opener(model):
+    handlers = [NoRedirect()]
+    if model.get('trustedCert'):
+        context = ssl.create_default_context()
+        context.load_verify_locations(cadata=model['trustedCert'])
+        handlers.append(HTTPSHandler(context=context))
+    return build_opener(*handlers)
+
+
 def stream(model, messages, *, output_limit=512, cancel=None):
     headers = {'Content-Type': 'application/json', 'Accept': 'text/event-stream'}
     if model['secret']:
@@ -72,12 +81,7 @@ def stream(model, messages, *, output_limit=512, cancel=None):
     if direct_openai and model['name'] in ('gpt-5-mini', 'gpt-5-mini-2025-08-07'):
         body['reasoning_effort'] = 'minimal'
     req = Request(model['url'], json.dumps(body).encode(), headers)
-    handlers = [NoRedirect()]
-    if model.get('trustedCert'):
-        context = ssl.create_default_context()
-        context.load_verify_locations(cadata=model['trustedCert'])
-        handlers.append(HTTPSHandler(context=context))
-    opener = build_opener(*handlers)
+    opener = provider_opener(model)
     pieces, size, tokens, first, finished = [], 0, None, None, False
     finish_reason = None
     start = time.perf_counter()

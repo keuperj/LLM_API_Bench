@@ -295,7 +295,14 @@ $('pdfReport').onclick=async()=>{
   }catch(err){showError(err);}
 };
 function showError(e){$('notice').textContent=e.message;}
+let probeVersion=0;
+function resetProbe(clearList=true){
+  ++probeVersion;
+  $('probeStatus').textContent='';$('testModel').disabled=$('searchModels').disabled=false;
+  if(clearList){$('availableModels').replaceChildren();$('availableRow').hidden=true;}
+}
 function editor(m){
+  resetProbe();$('searchTools').hidden=$('testModel').hidden=$('testHint').hidden=!!m;
   editing=m; $('form').reset(); $('formError').textContent='';
   $('formTitle').textContent=m?'Edit model':'Add model';
   $('name').value=m?.name||''; $('url').value=m?.url||'';
@@ -308,14 +315,39 @@ $('retain').onchange=()=>{$('key').disabled=$('retain').checked;};
 $('removeCert').onchange=()=>{$('certFile').disabled=$('removeCert').checked;};
 $('add').onclick=()=>editor(null); $('cancel').onclick=()=>$('modal').close();
 $('modal').onclose=()=>{$('key').value='';};
-$('form').onsubmit=async e=>{
-  e.preventDefault();
-  try{
+async function draftModel(){
     const file=$('certFile').files[0], remove=$('removeCert').checked;
     if(!remove && file && (!file.size || file.size>65536))throw Error('Choose a nonempty PEM file up to 64 KiB.');
     const model={id:editing?.id,benchmarkId:$('benchmarkId').value,name:$('name').value,url:$('url').value,key:$('key').value,keepKey:$('retain').checked};
     if(remove)model.trustedCert='';else if(file)model.trustedCert=await file.text();
-    await api('models',model);
+    return model;
+}
+$('form').oninput=e=>{resetProbe(['url','key','certFile'].includes(e.target.id));$('formError').textContent='';};
+$('availableModels').onchange=e=>{if(e.target.value)$('name').value=e.target.value;};
+async function probeModel(search){
+  if(!$('url').reportValidity()||(!search&&!$('name').reportValidity()))return;
+  resetProbe(search);const version=probeVersion;
+  $('testModel').disabled=$('searchModels').disabled=true;$('formError').textContent='';
+  $('probeStatus').textContent=search?'Searching for models…':'Testing streaming response…';
+  try{
+    const result=await api('models/'+(search?'search':'test'),await draftModel());
+    if(version!==probeVersion||!$('modal').open)return;
+    $('url').value=result.url;
+    if(search){
+      const select=$('availableModels');select.add(new Option('Choose a model…',''));
+      for(const id of result.models)select.add(new Option(id,id));
+      $('availableRow').hidden=!result.models.length;
+      $('probeStatus').textContent=result.models.length?'Select an available model or type its name below.':'No models returned. You can still enter a name manually.';
+    }else $('probeStatus').textContent='Test passed: the model returned a streaming response.';
+  }catch(err){if(version===probeVersion){$('probeStatus').textContent='';$('formError').textContent=err.message;}}
+  finally{if(version===probeVersion)$('testModel').disabled=$('searchModels').disabled=false;}
+}
+$('searchModels').onclick=()=>probeModel(true);
+$('testModel').onclick=()=>probeModel(false);
+$('form').onsubmit=async e=>{
+  e.preventDefault();
+  try{
+    await api('models',await draftModel());
     $('modal').close(); await refresh();
   }catch(err){$('formError').textContent=err.message;}
 };
